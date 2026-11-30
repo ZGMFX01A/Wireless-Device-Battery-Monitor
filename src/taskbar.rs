@@ -42,10 +42,11 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+    UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
 };
 
 const CLASS: &str = "MouseBatteryTaskbarWidget";
+const HOST_CLASS: &str = "MouseBatteryTaskbarHost";
 /// 轮询任务栏可见性与全屏状态的定时器 ID。
 const SYNC_TIMER: usize = 1;
 /// 任务栏可见性与全屏状态的轮询间隔（毫秒）。
@@ -62,6 +63,8 @@ const COALESCE_DELAY_MS: u32 = 40;
 const MOVE_ANIM_DURATION: Duration = Duration::from_millis(150);
 /// 后台扫描线程通知 UI 线程障碍物已更新的自定义窗口消息。
 const WM_APP_OBSTACLES: u32 = WM_APP + 11;
+const WM_APP_SHELL_CHANGED: u32 = WM_APP + 12;
+const WM_APP_WINDOW_DESTROYED: u32 = WM_APP + 13;
 /// 后台障碍物扫描周期。
 const SCAN_INTERVAL: Duration = Duration::from_millis(1200);
 
@@ -334,6 +337,10 @@ impl Drop for LayeredSurface {
 }
 
 struct WidgetState {
+    /// 独立宿主保存状态和定时器；owned 浮窗随 Explorer 销毁后可以重建。
+    window: HWND,
+    shell_event_pending: bool,
+    menu_open: bool,
     content: Content,
     dpi: u32,
     tb_hwnd: isize,
@@ -824,9 +831,80 @@ thread_local! {
     static WIDGETS: RefCell<BTreeMap<isize, WidgetState>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// 宿主进程持有的任务栏多设备电量浮窗句柄。
+struct ShellHooks([HWINEVENTHOOK; 2]);
+
+impl ShellHooks {
+    fn new() -> Self {
+        Self(
+            [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER].map(|event| unsafe {
+                let hook = SetWinEventHook(
+                    event,
+                    event,
+                    std::ptr::null_mut(),
+                    Some(shell_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                if hook.is_null() {
+                    eprintln!(
+                        "Taskbar event hook unavailable: {}; polling remains active",
+                        std::io::Error::last_os_error()
+                    );
+                }
+                hook
+            }),
+        )
+    }
+}
+
+impl Drop for ShellHooks {
+    fn drop(&mut self) {
+        for &hook in &self.0 {
+            if !hook.is_null() {
+                unsafe { UnhookWinEvent(hook) };
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn shell_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    source: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 {
+        return;
+    }
+    let desktop = unsafe { GetDesktopWindow() };
+    // OUTOFCONTEXT 回调与窗口消息在同一线程。只投递消息，不在回调中改层级或跨 API 持借用。
+    let targets = WIDGETS.with_borrow_mut(|all| {
+        all.iter_mut()
+            .filter_map(|(&host, state)| {
+                let relevant = event == EVENT_SYSTEM_FOREGROUND
+                    || (event == EVENT_OBJECT_REORDER
+                        && (source == desktop || source as isize == state.tb_hwnd));
+                if !relevant || state.content.items.is_empty() || state.shell_event_pending {
+                    return None;
+                }
+                state.shell_event_pending = true;
+                Some(host as HWND)
+            })
+            .collect::<Vec<_>>()
+    });
+    for host in targets {
+        unsafe { PostMessageW(host, WM_APP_SHELL_CHANGED, 0, 0) };
+    }
+}
+
+/// 不归属 Explorer 的消息宿主；展示用的 owned 浮窗可以独立销毁和重建。
 pub struct TaskbarWidget {
     hwnd: HWND,
+    _hooks: ShellHooks,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -838,21 +916,28 @@ impl TaskbarWidget {
     ) -> Result<Self, String> {
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            let class = wide(CLASS);
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(procedure),
-                hInstance: instance,
-                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_HAND),
-                lpszClassName: class.as_ptr(),
-                ..Default::default()
-            };
-            if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return Err(std::io::Error::last_os_error().to_string());
+            let classes: [(&str, WNDPROC); 2] = [
+                (HOST_CLASS, Some(procedure)),
+                (CLASS, Some(widget_procedure)),
+            ];
+            for (name, proc) in classes {
+                let class = wide(name);
+                let wc = WNDCLASSW {
+                    lpfnWndProc: proc,
+                    hInstance: instance,
+                    hCursor: LoadCursorW(std::ptr::null_mut(), IDC_HAND),
+                    lpszClassName: class.as_ptr(),
+                    ..Default::default()
+                };
+                if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
             }
+            let class = wide(HOST_CLASS);
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class.as_ptr(),
-                wide("MouseBatteryTaskbarWidget").as_ptr(),
+                class.as_ptr(),
                 WS_POPUP,
                 0,
                 0,
@@ -866,6 +951,13 @@ impl TaskbarWidget {
             if hwnd.is_null() {
                 return Err(std::io::Error::last_os_error().to_string());
             }
+            let window = match create_widget_window(hwnd, std::ptr::null_mut()) {
+                Ok(window) => window,
+                Err(error) => {
+                    DestroyWindow(hwnd);
+                    return Err(error);
+                }
+            };
             let taskbar_created_msg = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             let should_show = !content.items.is_empty();
             let scanner = ObstacleScanner::start(hwnd, should_show);
@@ -873,6 +965,9 @@ impl TaskbarWidget {
                 all.insert(
                     hwnd as isize,
                     WidgetState {
+                        window,
+                        shell_event_pending: false,
+                        menu_open: false,
                         content,
                         dpi: 96,
                         tb_hwnd: 0,
@@ -899,6 +994,7 @@ impl TaskbarWidget {
             }
             Ok(Self {
                 hwnd,
+                _hooks: ShellHooks::new(),
                 _thread: PhantomData,
             })
         }
@@ -939,14 +1035,69 @@ impl Drop for TaskbarWidget {
             KillTimer(self.hwnd, SYNC_TIMER);
             KillTimer(self.hwnd, ANIM_TIMER);
             KillTimer(self.hwnd, COALESCE_TIMER);
-            ShowWindow(self.hwnd, SW_HIDE);
         }
         let removed = WIDGETS.with_borrow_mut(|all| all.remove(&(self.hwnd as isize)));
+        if let Some(state) = &removed {
+            unsafe { DestroyWindow(state.window) };
+        }
         drop(removed);
         unsafe {
             DestroyWindow(self.hwnd);
         }
     }
+}
+
+fn widget_window(host: HWND) -> HWND {
+    WIDGETS.with_borrow(|all| {
+        all.get(&(host as isize))
+            .map_or(std::ptr::null_mut(), |state| state.window)
+    })
+}
+
+fn create_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            wide(CLASS).as_ptr(),
+            wide(CLASS).as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            owner,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            host.cast(),
+        )
+    };
+    if window.is_null() {
+        Err(std::io::Error::last_os_error().to_string())
+    } else {
+        Ok(window)
+    }
+}
+
+fn ensure_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
+    let mut window = widget_window(host);
+    if window.is_null() {
+        window = create_widget_window(host, owner)?;
+        WIDGETS.with_borrow_mut(|all| {
+            if let Some(state) = all.get_mut(&(host as isize)) {
+                state.window = window;
+            }
+        });
+    } else if unsafe { GetWindow(window, GW_OWNER) } != owner {
+        unsafe {
+            SetLastError(0);
+            if SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize) == 0
+                && GetLastError() != 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+    }
+    Ok(window)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -974,8 +1125,9 @@ fn hide_widget(hwnd: HWND) {
     unsafe {
         KillTimer(hwnd, ANIM_TIMER);
         KillTimer(hwnd, COALESCE_TIMER);
-        if IsWindowVisible(hwnd) != 0 {
-            ShowWindow(hwnd, SW_HIDE);
+        let window = widget_window(hwnd);
+        if !window.is_null() && IsWindowVisible(window) != 0 {
+            ShowWindow(window, SW_HIDE);
         }
     }
 }
@@ -1383,7 +1535,7 @@ fn put_surface(hwnd: HWND, surface: LayeredSurface) {
 
 fn commit_canvas(hwnd: HWND, canvas: &Canvas, dst: Option<POINT>, size: Option<SIZE>) -> bool {
     let mut surface = take_surface(hwnd);
-    let ok = surface.upload(canvas) && surface.commit(hwnd, dst, size);
+    let ok = surface.upload(canvas) && surface.commit(widget_window(hwnd), dst, size);
     put_surface(hwnd, surface);
     ok
 }
@@ -1392,7 +1544,7 @@ fn move_layered_window(hwnd: HWND, x: i32, y: i32) -> bool {
     let dst = POINT { x, y };
     unsafe {
         UpdateLayeredWindow(
-            hwnd,
+            widget_window(hwnd),
             std::ptr::null_mut(),
             &dst,
             std::ptr::null(),
@@ -1405,16 +1557,39 @@ fn move_layered_window(hwnd: HWND, x: i32, y: i32) -> bool {
     }
 }
 
-fn show_layered_window(hwnd: HWND) {
+fn show_layered_window(hwnd: HWND, tb_hwnd: HWND) {
+    seat_above_taskbar(widget_window(hwnd), tb_hwnd, SWP_SHOWWINDOW);
+}
+
+/// 保留任务栏上方的菜单/预览，只把浮窗放到任务栏正上方，不抬升整个 owner 组。
+fn seat_above_taskbar(hwnd: HWND, tb_hwnd: HWND, extra_flags: u32) {
     unsafe {
+        let previous = GetWindow(tb_hwnd, GW_HWNDPREV);
+        let (after, order_flags) = if previous == hwnd {
+            (std::ptr::null_mut(), SWP_NOZORDER)
+        } else {
+            (
+                if previous.is_null() {
+                    HWND_TOPMOST
+                } else {
+                    previous
+                },
+                0,
+            )
+        };
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            after,
             0,
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER
+                | order_flags
+                | extra_flags,
         );
     }
 }
@@ -1428,15 +1603,7 @@ fn ensure_above_taskbar(hwnd: HWND, tb_hwnd: HWND) {
         let mut steps = 0;
         while !cur.is_null() && steps < 256 {
             if cur == tb_hwnd {
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                seat_above_taskbar(hwnd, tb_hwnd, 0);
                 break;
             }
             cur = GetWindow(cur, GW_HWNDPREV);
@@ -1494,6 +1661,13 @@ fn step_move_animation(hwnd: HWND) {
 }
 
 fn sync_widget(hwnd: HWND, reason: SyncReason) {
+    sync_widget_with_geometry(hwnd, reason, query_taskbar_geometry());
+}
+
+fn sync_widget_with_geometry(hwnd: HWND, reason: SyncReason, geometry: Option<TaskbarGeometry>) {
+    if WIDGETS.with_borrow(|all| all.get(&(hwnd as isize)).is_some_and(|s| s.menu_open)) {
+        return;
+    }
     let snapshot = WIDGETS.with_borrow(|all| {
         all.get(&(hwnd as isize)).map(|s| {
             (
@@ -1539,11 +1713,19 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
         hide_widget(hwnd);
         return;
     }
-    let Some(geom) = query_taskbar_geometry() else {
+    let Some(geom) = geometry else {
         hide_widget(hwnd);
         return;
     };
-    if foreground_is_fullscreen(hwnd, geom.monitor_rect) {
+    let window = match ensure_widget_window(hwnd, geom.tb_hwnd) {
+        Ok(window) => window,
+        Err(error) => {
+            eprintln!("Unable to attach taskbar widget: {error}");
+            hide_widget(hwnd);
+            return;
+        }
+    };
+    if foreground_is_fullscreen(window, geom.monitor_rect) {
         hide_widget(hwnd);
         return;
     }
@@ -1559,7 +1741,7 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
     let prev_tb_height = (prev_tb_rect.bottom - prev_tb_rect.top).max(24);
     let tb_changed =
         prev_tb_hwnd != geom.tb_hwnd as isize || !same_rect(prev_tb_rect, geom.tb_rect);
-    let is_visible = unsafe { IsWindowVisible(hwnd) } != 0;
+    let is_visible = unsafe { IsWindowVisible(window) } != 0;
     let was_visible = is_visible && current_rect.is_some() && surface_committed;
 
     // 仅在内容变更、首次展示、DPI 或任务栏高度变化时重绘位图。
@@ -1619,7 +1801,7 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
             surface_committed = committed;
         }
         // 首次从隐藏变为可见：先原子提交表面，再显示窗口，防止白帧或空帧闪烁。
-        show_layered_window(hwnd);
+        show_layered_window(hwnd, geom.tb_hwnd);
         current_rect = Some(next_target);
         target_rect = Some(next_target);
     } else if need_relayout {
@@ -1666,9 +1848,6 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
                 );
             } else if !current_rect.is_some_and(|r| same_rect(r, next_target)) {
                 move_layered_window(hwnd, next_target.left, next_target.top);
-            }
-            if tb_changed || matches!(reason, SyncReason::Reset | SyncReason::DisplayChanged) {
-                ensure_above_taskbar(hwnd, geom.tb_hwnd);
             }
             current_rect = Some(next_target);
             target_rect = Some(next_target);
@@ -1738,9 +1917,10 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
     } else if let Some(canvas) = maybe_canvas.as_ref() {
         // 仅电量/充电状态/图标/配色变化：原位换图，不调 SetWindowPos，不打断进行中的位移动画。
         surface_committed = commit_canvas(hwnd, canvas, None, None);
-    } else if animation.is_none() {
-        ensure_above_taskbar(hwnd, geom.tb_hwnd);
     }
+
+    // 层级维护与位图更新、布局和动画分离，任何可见同步路径都不能漏掉恢复。
+    ensure_above_taskbar(window, geom.tb_hwnd);
 
     WIDGETS.with_borrow_mut(|all| {
         if let Some(state) = all.get_mut(&(hwnd as isize)) {
@@ -2417,6 +2597,7 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
     };
     tooltip.hide();
     let loc = content.locale;
+    let window = widget_window(hwnd);
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
@@ -2488,20 +2669,30 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         append_menu_item(menu, CMD_QUIT, label(loc, "tray.quit"), false);
 
-        SetForegroundWindow(hwnd);
+        WIDGETS.with_borrow_mut(|all| {
+            if let Some(state) = all.get_mut(&(hwnd as isize)) {
+                state.menu_open = true;
+            }
+        });
+        SetForegroundWindow(window);
         let selected = TrackPopupMenuEx(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
             cursor.x,
             cursor.y,
-            hwnd,
+            window,
             std::ptr::null(),
         ) as u32;
-        PostMessageW(hwnd, WM_NULL, 0, 0);
+        PostMessageW(window, WM_NULL, 0, 0);
         DestroyMenu(menu);
+        WIDGETS.with_borrow_mut(|all| {
+            if let Some(state) = all.get_mut(&(hwnd as isize)) {
+                state.menu_open = false;
+            }
+        });
 
         let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect);
+        GetWindowRect(window, &mut rect);
         match selected {
             CMD_OPEN => emit(
                 hwnd,
@@ -2519,6 +2710,45 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
             _ => (),
         }
     }
+}
+
+unsafe extern "system" fn widget_procedure(
+    window: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let create = unsafe { &*(l as *const CREATESTRUCTW) };
+        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize) };
+    }
+    let host = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as HWND;
+    match msg {
+        WM_NCDESTROY => {
+            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
+            let removed = WIDGETS.with_borrow_mut(|all| {
+                let Some(state) = all.get_mut(&(host as isize)) else {
+                    return false;
+                };
+                if state.window != window {
+                    return false;
+                }
+                state.window = std::ptr::null_mut();
+                true
+            });
+            if removed {
+                hide_widget(host);
+                // Explorer 销毁 owned 浮窗时只投递重建，避免在销毁调用栈内重入创建。
+                unsafe { PostMessageW(host, WM_APP_WINDOW_DESTROYED, 0, 0) };
+            }
+        }
+        WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEACTIVATE | WM_ERASEBKGND
+        | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            return unsafe { SendMessageW(host, msg, w, l) };
+        }
+        _ => (),
+    }
+    unsafe { DefWindowProcW(window, msg, w, l) }
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -2540,6 +2770,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 
     match msg {
+        WM_APP_SHELL_CHANGED => {
+            WIDGETS.with_borrow_mut(|all| {
+                if let Some(state) = all.get_mut(&(hwnd as isize)) {
+                    state.shell_event_pending = false;
+                }
+            });
+            sync_widget(hwnd, SyncReason::Poll);
+            0
+        }
+        WM_APP_WINDOW_DESTROYED => {
+            sync_widget(hwnd, SyncReason::Reset);
+            0
+        }
         WM_APP_OBSTACLES => {
             let applied = WIDGETS
                 .with_borrow(|all| {
@@ -2592,7 +2835,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_MOUSEMOVE => {
             let mut rect = RECT::default();
             unsafe {
-                if GetWindowRect(hwnd, &mut rect) != 0 {
+                if GetWindowRect(widget_window(hwnd), &mut rect) != 0 {
                     let tooltip =
                         WIDGETS.with_borrow(|all| all.get(&(hwnd as isize)).map(|s| s.tooltip));
                     if let Some(target) = tooltip {
@@ -2605,7 +2848,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_LBUTTONUP => {
             let mut rect = RECT::default();
             unsafe {
-                GetWindowRect(hwnd, &mut rect);
+                GetWindowRect(widget_window(hwnd), &mut rect);
             }
             let tooltip = WIDGETS.with_borrow(|all| all.get(&(hwnd as isize)).map(|s| s.tooltip));
             if let Some(target) = tooltip {
@@ -2635,6 +2878,318 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 mod tests {
     use super::*;
     use battery_protocol::{Descriptor, Reading, Source};
+
+    struct NativeWindow(HWND);
+
+    impl NativeWindow {
+        fn new() -> Self {
+            unsafe {
+                let class = wide("MouseBatteryTaskbarRegression");
+                let instance = GetModuleHandleW(std::ptr::null());
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(DefWindowProcW),
+                    hInstance: instance,
+                    lpszClassName: class.as_ptr(),
+                    ..Default::default()
+                };
+                assert!(RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+                // Native Z-order regression windows stay outside the user's desktop.
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_POPUP,
+                    -20000,
+                    -20000,
+                    100,
+                    40,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                );
+                assert!(!hwnd.is_null());
+                Self(hwnd)
+            }
+        }
+
+        fn raise(&self) {
+            unsafe {
+                assert_ne!(
+                    SetWindowPos(
+                        self.0,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    ),
+                    0
+                );
+            }
+        }
+    }
+
+    impl Drop for NativeWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    fn is_above(window: HWND, other: HWND) -> bool {
+        unsafe {
+            let mut current = GetWindow(other, GW_HWNDPREV);
+            while !current.is_null() {
+                if current == window {
+                    return true;
+                }
+                current = GetWindow(current, GW_HWNDPREV);
+            }
+            false
+        }
+    }
+
+    fn native_widget(
+        callback: impl FnMut(Action) + 'static,
+    ) -> (crate::tooltip::Tooltip, TaskbarWidget, Content) {
+        let state = State::demo();
+        let tooltip = crate::tooltip::Tooltip::new(crate::tooltip::Content::of(&state)).unwrap();
+        let mut content = Content::of(&state, true);
+        content.items = vec![TaskbarItem {
+            id: "native-test".into(),
+            name: "Mouse".into(),
+            icon: DeviceIcon::Mouse,
+            icon_color: None,
+            percent: Some(72),
+            charge: Charge::Discharging,
+            low_threshold: 20,
+        }];
+        let mut empty = content.clone();
+        empty.items.clear();
+        let mut widget = TaskbarWidget::new(empty, tooltip.target(), callback).unwrap();
+        // These tests exercise native HWNDs offscreen, not UIA calls into a live Explorer.
+        let scanner = WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            state.menu_open = true;
+            std::mem::replace(
+                &mut state.scanner,
+                ObstacleScanner {
+                    shared: Arc::new((Mutex::new(ScannerShared::default()), Condvar::new())),
+                    worker: None,
+                },
+            )
+        });
+        drop(scanner);
+        widget.update(content.clone());
+        WIDGETS
+            .with_borrow_mut(|all| all.get_mut(&(widget.hwnd as isize)).unwrap().menu_open = false);
+        (tooltip, widget, content)
+    }
+
+    fn offscreen_geometry(taskbar: HWND) -> TaskbarGeometry {
+        let mut tb_rect = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(taskbar, &mut tb_rect) }, 0);
+        TaskbarGeometry {
+            tb_hwnd: taskbar,
+            tb_rect,
+            monitor_rect: RECT {
+                left: -21000,
+                top: -21000,
+                right: -19000,
+                bottom: -19000,
+            },
+            notify_rect: None,
+            start_rect: None,
+            dpi: 96,
+        }
+    }
+
+    #[test]
+    fn owned_widget_recreates_after_taskbar_destruction_with_content_and_actions() {
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let received = actions.clone();
+        let (_tooltip, mut widget, content) =
+            native_widget(move |action| received.borrow_mut().push(action));
+        let taskbar = NativeWindow::new();
+        taskbar.raise();
+        sync_widget_with_geometry(
+            widget.hwnd,
+            SyncReason::Reset,
+            Some(offscreen_geometry(taskbar.0)),
+        );
+        let window = widget_window(widget.hwnd);
+        assert_eq!(unsafe { GetWindow(window, GW_OWNER) }, taskbar.0);
+        assert_ne!(unsafe { IsWindowVisible(window) }, 0);
+        assert_ne!(
+            unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32 & WS_POPUP,
+            0
+        );
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32 & WS_CHILD,
+            0
+        );
+        assert!(unsafe { GetWindow(widget.hwnd, GW_OWNER) }.is_null());
+
+        drop(taskbar);
+        assert_eq!(unsafe { IsWindow(window) }, 0);
+        assert_ne!(unsafe { IsWindow(widget.hwnd) }, 0);
+        assert!(widget_window(widget.hwnd).is_null());
+        WIDGETS.with_borrow(|all| {
+            let state = &all[&(widget.hwnd as isize)];
+            assert_eq!(state.content, content);
+            assert!(state.current_rect.is_none());
+            assert!(!state.surface_committed);
+        });
+
+        let replacement = NativeWindow::new();
+        replacement.raise();
+        sync_widget_with_geometry(
+            widget.hwnd,
+            SyncReason::Reset,
+            Some(offscreen_geometry(replacement.0)),
+        );
+        let recreated = widget_window(widget.hwnd);
+        assert_ne!(unsafe { IsWindow(recreated) }, 0);
+        assert_eq!(unsafe { GetWindow(recreated, GW_OWNER) }, replacement.0);
+        assert_ne!(unsafe { IsWindowVisible(recreated) }, 0);
+        assert!(WIDGETS.with_borrow(|all| all[&(widget.hwnd as isize)].surface_committed));
+        unsafe { SendMessageW(recreated, WM_LBUTTONUP, 0, 0) };
+        assert!(matches!(
+            actions.borrow().as_slice(),
+            [Action::OpenFlyout(_)]
+        ));
+
+        let mut empty = content;
+        empty.items.clear();
+        widget.update(empty);
+        assert_eq!(unsafe { IsWindowVisible(recreated) }, 0);
+    }
+
+    #[test]
+    fn shell_events_are_coalesced_and_do_not_reorder_inside_the_callback_or_menu() {
+        let (_tooltip, widget, _) = native_widget(|_| {});
+        let taskbar = NativeWindow::new();
+        taskbar.raise();
+        sync_widget_with_geometry(
+            widget.hwnd,
+            SyncReason::Reset,
+            Some(offscreen_geometry(taskbar.0)),
+        );
+        let window = widget_window(widget.hwnd);
+        unsafe { SetWindowLongPtrW(window, GWLP_HWNDPARENT, 0) };
+        taskbar.raise();
+        let desktop = unsafe { GetDesktopWindow() };
+        for event in [EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND] {
+            unsafe { shell_event(std::ptr::null_mut(), event, desktop, OBJID_WINDOW, 0, 0, 0) };
+        }
+        assert!(
+            is_above(taskbar.0, window),
+            "callback must only post, not reorder"
+        );
+        let mut msg = MSG::default();
+        assert_ne!(
+            unsafe {
+                PeekMessageW(
+                    &mut msg,
+                    widget.hwnd,
+                    WM_APP_SHELL_CHANGED,
+                    WM_APP_SHELL_CHANGED,
+                    PM_REMOVE,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                PeekMessageW(
+                    &mut MSG::default(),
+                    widget.hwnd,
+                    WM_APP_SHELL_CHANGED,
+                    WM_APP_SHELL_CHANGED,
+                    PM_REMOVE,
+                )
+            },
+            0
+        );
+        WIDGETS
+            .with_borrow_mut(|all| all.get_mut(&(widget.hwnd as isize)).unwrap().menu_open = true);
+        unsafe { DispatchMessageW(&msg) };
+        assert!(is_above(taskbar.0, window));
+        WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            assert!(!state.shell_event_pending);
+            state.menu_open = false;
+        });
+        sync_widget_with_geometry(
+            widget.hwnd,
+            SyncReason::Poll,
+            Some(offscreen_geometry(taskbar.0)),
+        );
+        assert_eq!(unsafe { GetWindow(window, GW_OWNER) }, taskbar.0);
+        assert!(is_above(window, taskbar.0));
+    }
+
+    #[test]
+    fn content_updates_and_animation_keep_the_taskbar_owner_without_covering_flyouts() {
+        let (_tooltip, widget, _) = native_widget(|_| {});
+        let taskbar = NativeWindow::new();
+        let flyout = NativeWindow::new();
+        taskbar.raise();
+        let geometry = offscreen_geometry(taskbar.0);
+        sync_widget_with_geometry(widget.hwnd, SyncReason::Reset, Some(geometry));
+        flyout.raise();
+        WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            state.content.items[0].percent = Some(71);
+        });
+        sync_widget_with_geometry(
+            widget.hwnd,
+            SyncReason::ContentChanged {
+                anchor_reset: false,
+            },
+            Some(geometry),
+        );
+        WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            let rect = state.current_rect.unwrap();
+            state.animation = Some(MoveAnimation {
+                start_x: rect.left,
+                target_x: rect.left + 1,
+                current_x: rect.left,
+                y: rect.top,
+                started_at: Instant::now(),
+                duration: MOVE_ANIM_DURATION,
+            });
+        });
+        sync_widget_with_geometry(widget.hwnd, SyncReason::Poll, Some(geometry));
+        let window = widget_window(widget.hwnd);
+        assert_eq!(unsafe { GetWindow(window, GW_OWNER) }, taskbar.0);
+        assert!(is_above(window, taskbar.0));
+        assert!(is_above(flyout.0, window));
+    }
+
+    #[test]
+    fn restoring_taskbar_layer_preserves_open_flyout_and_foreground() {
+        let widget = NativeWindow::new();
+        let taskbar = NativeWindow::new();
+        let flyout = NativeWindow::new();
+        widget.raise();
+        taskbar.raise();
+        flyout.raise();
+        let foreground = unsafe { GetForegroundWindow() };
+        assert!(is_above(taskbar.0, widget.0));
+        assert!(is_above(flyout.0, taskbar.0));
+
+        ensure_above_taskbar(widget.0, taskbar.0);
+
+        assert!(is_above(widget.0, taskbar.0));
+        assert!(
+            is_above(flyout.0, widget.0),
+            "recovery covered the open flyout"
+        );
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+    }
 
     #[test]
     fn content_filters_offline_held_and_preserves_pinned_order() {

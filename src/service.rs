@@ -3710,6 +3710,95 @@ mod tests {
             assert!(state.selected().is_none());
         }
     }
+
+    #[test]
+    fn sony_inzone_buds_earbuds_and_case_are_monitored_independently() {
+        let earbuds = Descriptor {
+            id: "hid:054c:0ec2:Audio:test".into(),
+            name: "Sony INZONE Buds".into(),
+            kind: Kind::Audio,
+            legacy_ids: vec![],
+            identity: Some(battery_protocol::DeviceIdentity {
+                model_key: Some("sony:0ec2".into()),
+                category: battery_protocol::DeviceCategory::Headset,
+                connection: battery_protocol::ConnectionKind::Rf24,
+                battery: battery_protocol::BatteryCapability::Present,
+                model_source: Some(battery_protocol::ModelSource::CatalogRule),
+            }),
+            generic_name: None,
+        };
+        let case = Descriptor {
+            id: "hid:054c:0ec2:Audio:slot:2:test".into(),
+            name: "Sony INZONE Buds Case".into(),
+            kind: Kind::Audio,
+            legacy_ids: vec![],
+            identity: Some(battery_protocol::DeviceIdentity {
+                model_key: Some("sony:0ec2:case".into()),
+                category: battery_protocol::DeviceCategory::Headset,
+                connection: battery_protocol::ConnectionKind::Rf24,
+                battery: battery_protocol::BatteryCapability::Present,
+                model_source: Some(battery_protocol::ModelSource::CatalogRule),
+            }),
+            generic_name: None,
+        };
+
+        let mut state = State::demo();
+        state.prefs.priority = Priority::Lowest;
+        assert!(state.prefs.bound(&earbuds));
+        assert!(state.prefs.bound(&case));
+
+        let mut earbuds_slot = Slot::new(earbuds, 0);
+        let mut case_slot = Slot::new(case, 0);
+        let read = |pct| Reading::new(pct, Charge::Unknown, Source::VendorAudio).unwrap();
+
+        // 1) 双侧均在线时独立展示，并按 Lowest 选中较低电量（此处耳机 42% < 盒 88%）。
+        earbuds_slot.apply(Ok(read(42)), 0, false);
+        case_slot.apply(Ok(read(88)), 0, false);
+        state.rows = vec![earbuds_slot.row.clone(), case_slot.row.clone()];
+        let selected = state.selected().unwrap();
+        assert_eq!(selected.device.name, "Sony INZONE Buds");
+        assert_eq!(selected.battery.unwrap().display, 42);
+
+        // 2) 若充电盒电量更低（15% < 65%），托盘自动切为显示充电盒。
+        earbuds_slot.apply(Ok(read(65)), 5_000, false);
+        case_slot.apply(Ok(read(15)), 5_000, false);
+        state.rows = vec![earbuds_slot.row.clone(), case_slot.row.clone()];
+        let selected = state.selected().unwrap();
+        assert_eq!(selected.device.name, "Sony INZONE Buds Case");
+        assert_eq!(selected.battery.unwrap().display, 15);
+
+        // 3) 充电盒合盖离线时保留最后电量并置 held=true，托盘回退选中在线的耳机。
+        case_slot.apply(
+            Err("Sony INZONE Buds case is offline".into()),
+            10_000,
+            false,
+        );
+        assert_eq!(case_slot.row.battery, Some(read(15)));
+        assert!(case_slot.row.held);
+        state.rows = vec![earbuds_slot.row.clone(), case_slot.row.clone()];
+        let selected = state.selected().unwrap();
+        assert_eq!(selected.device.name, "Sony INZONE Buds");
+        assert_eq!(selected.battery.unwrap().display, 65);
+
+        // 4) 充电盒恢复但耳机双双离线时，耳机保留 65% 并切到在线的充电盒。
+        earbuds_slot.apply(Err("Sony INZONE Buds are offline".into()), 15_000, false);
+        case_slot.apply(Ok(read(88)), 15_000, false);
+        assert_eq!(earbuds_slot.row.battery, Some(read(65)));
+        assert!(earbuds_slot.row.held);
+        state.rows = vec![earbuds_slot.row.clone(), case_slot.row.clone()];
+        let selected = state.selected().unwrap();
+        assert_eq!(selected.device.name, "Sony INZONE Buds Case");
+        assert_eq!(selected.battery.unwrap().display, 88);
+
+        // 5) 双方均离线时各自保留最后有效读数，托盘返回 None。
+        case_slot.apply(
+            Err("Sony INZONE Buds case is offline".into()),
+            20_000,
+            false,
+        );
+        state.rows = vec![earbuds_slot.row, case_slot.row];
+        assert!(state.selected().is_none());
+    }
     #[test]
     fn sleeping_keyboard_switches_tray_to_remaining_mouse() {
         let mut state = State::demo();
