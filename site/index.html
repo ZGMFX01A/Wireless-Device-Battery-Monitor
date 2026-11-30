@@ -1,0 +1,582 @@
+<!-- SPDX-FileCopyrightText: 2026 ZGMFX01A
+SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor
+See LICENSE in the repository root for the full terms. -->
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>无线设备电量监控 · Wireless Device Battery Monitor</title>
+  <meta name="description" content="鼠标、键盘、耳机与手柄的电量，抬眼就在 Windows 任务栏。Rust + GPUI 原生托盘小工具，支持 2.4G 接收器与蓝牙。">
+  <meta name="theme-color" content="#08090b" id="meta-theme">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Wireless Device Battery Monitor">
+  <meta property="og:description" content="Mouse, keyboard, headset and gamepad battery — right on your Windows taskbar.">
+  <meta property="og:image" content="https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/assets/logo-192.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/logo-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/logo-192.png">
+  <link rel="apple-touch-icon" href="assets/logo.png">
+  <link rel="stylesheet" href="css/style.css">
+  <script>
+    // 首帧前确定主题与语言，避免浅色用户看到深色闪烁
+    (function () {
+      try {
+        var t = localStorage.getItem('wdbm-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch (e) { /* 隐私模式下 localStorage 不可用，沿用默认深色 */ }
+    })();
+  </script>
+</head>
+<body>
+  <!-- Same-document SVG symbols also work when index.html is opened via file://. -->
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="icon-bluetooth" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <line x1="18" y1="6" x2="6" y2="18"/>
+      <line x1="6" y1="6" x2="18" y2="18"/>
+    </symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+    </symbol>
+    <symbol id="icon-gamepad" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6.5 7h11a3.5 3.5 0 0 1 3.4 2.7l1 4.8a2.5 2.5 0 0 1-4.3 2.1l-2.1-2.1h-7l-2.1 2.1a2.5 2.5 0 0 1-4.3-2.1l1-4.8A3.5 3.5 0 0 1 6.5 7z"/>
+      <line x1="6.5" y1="11" x2="9.5" y2="11"/>
+      <line x1="8" y1="9.5" x2="8" y2="12.5"/>
+      <circle cx="15.5" cy="10.5" r="0.8" fill="currentColor"/>
+      <circle cx="17.5" cy="12" r="0.8" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-headset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 14v-2.5a8.5 8.5 0 0 1 17 0V14"/>
+      <rect x="2.5" y="13" width="4.5" height="7.5" rx="2"/>
+      <rect x="17" y="13" width="4.5" height="7.5" rx="2"/>
+    </symbol>
+    <symbol id="icon-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="2" y="4" width="20" height="16" rx="2"/>
+      <line x1="6" y1="8" x2="6.01" y2="8"/>
+      <line x1="10" y1="8" x2="10.01" y2="8"/>
+      <line x1="14" y1="8" x2="14.01" y2="8"/>
+      <line x1="18" y1="8" x2="18.01" y2="8"/>
+      <line x1="6" y1="12" x2="6.01" y2="12"/>
+      <line x1="18" y1="12" x2="18.01" y2="12"/>
+      <line x1="8" y1="16" x2="16" y2="16"/>
+    </symbol>
+    <symbol id="icon-mouse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="6" y="2.5" width="12" height="19" rx="6"/>
+      <line x1="12" y1="6.5" x2="12" y2="10.5"/>
+    </symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+    </symbol>
+    <symbol id="icon-receiver24g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="2.5" width="16" height="7.5" rx="1.8"/>
+      <rect x="6.5" y="10" width="11" height="11" rx="1.5"/>
+      <line x1="10" y1="13.5" x2="10" y2="17.5"/>
+      <line x1="14" y1="13.5" x2="14" y2="17.5"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/>
+    </symbol>
+    <symbol id="icon-scan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="11" cy="11" r="8"/>
+      <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+    </symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </symbol>
+    <symbol id="icon-update" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+    </symbol>
+  </svg>
+
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <!-- ============ 顶部悬浮毛玻璃导航 ============ -->
+  <header class="nav" id="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="Home">
+        <img src="assets/logo-64.png" width="28" height="28" alt="">
+        <span class="brand-name" data-i18n="brand">无线设备电量</span>
+      </a>
+      <nav class="nav-links" aria-label="Sections">
+        <a href="#features" data-i18n="nav.features">特性</a>
+        <a href="#preview" data-i18n="nav.preview">预览</a>
+        <a href="#devices" data-i18n="nav.devices">设备</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang" id="lang">
+          <button class="icon-btn lang-btn" id="lang-btn" aria-haspopup="true" aria-expanded="false" data-i18n-attr="aria-label:nav.language">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            <span id="lang-current">中文</span>
+          </button>
+          <ul class="lang-menu" id="lang-menu" hidden>
+            <li><button data-lang="zh" lang="zh-CN">简体中文</button></li>
+            <li><button data-lang="en" lang="en">English</button></li>
+            <li><button data-lang="ru" lang="ru">Русский</button></li>
+          </ul>
+        </div>
+        <button class="icon-btn" id="theme-btn" data-i18n-attr="aria-label:nav.theme">
+          <svg class="i-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="i-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+        <a class="gh-btn" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+          <span>GitHub</span>
+          <span class="gh-stars" id="gh-stars" hidden></span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <a class="skip-link" href="#features" data-i18n="skip">跳到核心特性</a>
+  <main id="top">
+    <!-- ============ Hero ============ -->
+    <section class="hero">
+      <div class="container hero-copy">
+        <a class="pill reveal" id="version-pill" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases" target="_blank" rel="noopener">
+          <span class="pill-dot"></span>
+          <span id="version-text">Windows</span>
+          <span class="pill-sep"></span>
+          <span data-i18n="hero.badge">便携版 · x64</span>
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </a>
+        <h1 class="hero-title reveal" data-i18n-html="hero.title">外设电量，<br><span>一眼就有数。</span></h1>
+        <p class="hero-sub reveal" data-i18n="hero.sub">鼠标、键盘、耳机与手柄。把受支持设备的电量留在 Windows 任务栏，让专注不被打断。</p>
+        <div class="hero-cta reveal">
+          <a class="btn btn-primary" id="download-btn" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3 5.5l7.4-1v7H3v-6zm0 13l7.4 1v-7H3v6zm8.3 1.1L21 21v-8.4h-9.7v7zm0-15.2v7.1H21V3l-9.7 1.4z"/></svg>
+            <span data-i18n="hero.download">下载 Windows 版</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor" target="_blank" rel="noopener">
+            <span data-i18n="hero.github">查看源代码</span>
+
+          </a>
+        </div>
+        <p class="hero-meta reveal">
+          <span data-i18n="hero.meta">Windows 10 / 11 · x64 · 单文件免安装</span>
+          <span class="dl-meta" id="dl-meta"></span>
+        </p>
+      </div>
+
+      <!-- 视觉舞台：交互演示 / 实机截图 -->
+      <div class="container stage-wrap reveal" id="demo">
+        <div class="seg stage-tabs" role="tablist" aria-label="Stage">
+          <button role="tab" class="seg-item is-active" aria-selected="true" id="tab-demo" aria-controls="stage-demo" data-stage="demo" data-i18n="stage.demo">交互演示</button>
+          <button role="tab" class="seg-item" aria-selected="false" id="tab-shots" aria-controls="stage-shots" tabindex="-1" data-stage="shots" data-i18n="stage.shots">实机截图</button>
+          <span class="seg-thumb" aria-hidden="true"></span>
+        </div>
+
+        <div class="stage spot" id="stage">
+          <!-- 交互式迷你桌面 -->
+          <div class="stage-pane is-active" data-pane="demo" id="stage-demo" role="tabpanel" aria-labelledby="tab-demo">
+            <div class="demo">
+              <div class="desk" id="desk" data-dtheme="dark">
+                <div class="wallpaper" aria-hidden="true"><i></i><i></i><i></i></div>
+                <p class="desk-hint" id="desk-hint" role="status" data-i18n="demo.hint">试着点击托盘图标，或拖动右侧电量滑块。</p>
+
+                <!-- 模拟 Flyout 设备面板（还原自 GPUI 界面） -->
+                <div class="flyout is-open" id="flyout" aria-label="Device Battery demo">
+                  <div class="fly-head">
+                    <span class="fly-dot"></span>
+                    <span class="fly-title" data-app="app.header_title">无线设备电量</span>
+                    <span class="fly-ver" id="fly-ver">DEMO</span>
+                    <span class="fly-tools">
+                      <button class="fly-tool" id="fly-refresh" data-app-attr="title:tray.menu.refresh_now"><svg class="ico i-refresh" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg></button>
+                      <button class="fly-tool" id="fly-settings" data-app-attr="title:tray.settings"><svg class="ico i-settings" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-settings"></use></svg></button>
+                      <button class="fly-tool" id="fly-close" data-app-attr="title:action.close"><svg class="ico i-close" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="fly-actions" id="demo-actions">
+                    <button class="fly-chip"><svg class="ico i-scan" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-scan"></use></svg><span data-app="action.scan">重新扫描</span></button>
+                    <button class="fly-chip"><svg class="ico i-keyboard" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-keyboard"></use></svg><span data-app="action.add_keyboard">添加键盘</span></button>
+                    <button class="fly-chip"><svg class="ico i-bluetooth" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-bluetooth"></use></svg><span data-app="action.add_bluetooth">添加蓝牙设备</span></button>
+                  </div>
+                  <div class="fly-list" id="fly-list"></div>
+                </div>
+
+                <!-- 原生 GDI 悬停提示 -->
+                <div class="tray-tip" id="tray-tip" role="tooltip"></div>
+                <!-- 托盘右键菜单 -->
+                <div class="tray-menu" id="tray-menu" role="menu">
+                  <button role="menuitem" data-act="refresh" data-app="tray.menu.refresh_now">立即刷新</button>
+                  <button role="menuitem" data-act="settings" data-app="tray.settings">设置</button>
+                  <hr>
+                  <button role="menuitem" data-act="quit" data-app="tray.quit">退出</button>
+                </div>
+                <!-- 低电量系统通知 -->
+                <div class="toast" id="toast" aria-live="polite">
+                  <img src="assets/logo-32.png" width="16" height="16" alt="">
+                  <div class="toast-body">
+                    <div class="toast-app" data-app="app.header_title">无线设备电量</div>
+                    <div class="toast-title" data-app="settings.low_battery.title">低电量提醒</div>
+                    <div class="toast-text" id="toast-text"></div>
+                  </div>
+                </div>
+
+                <!-- Windows 11 任务栏 -->
+                <div class="taskbar">
+                  <div class="tb-center" aria-hidden="true">
+                    <span class="tb-app tb-start"><i></i><i></i><i></i><i></i></span>
+                    <span class="tb-app tb-search"></span>
+                    <span class="tb-app tb-a1"></span>
+                    <span class="tb-app tb-a2"></span>
+                    <span class="tb-app tb-a3"></span>
+                  </div>
+                  <div class="tb-right">
+                    <div class="tb-widget" id="tb-widget" data-layout="stacked"></div>
+                    <span class="tb-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg></span>
+                    <button class="tray-icon" id="tray-icon" data-i18n-attr="aria-label:demo.trayAria"></button>
+                    <span class="tb-sys" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r=".8" fill="currentColor"/></svg>
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+                    </span>
+                    <span class="tb-clock" aria-hidden="true"><b id="tb-time">22:16</b><small id="tb-date">2026/11/30</small></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 模拟控制台 -->
+              <aside class="console" aria-label="Simulator">
+                <div class="console-head">
+                  <span class="console-title" data-i18n="demo.console">试试你的桌面</span>
+                  <button class="text-btn" id="demo-reset" data-i18n="demo.reset">重置</button>
+                </div>
+                <div class="field">
+                  <label class="field-label" data-i18n="demo.device">设备</label>
+                  <div class="seg seg-sm" id="dev-seg" role="group"></div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="batt-range"><span data-i18n="demo.battery">电量</span><output id="batt-out">72%</output></label>
+                  <input type="range" id="batt-range" min="0" max="100" value="72" class="range">
+                </div>
+                <div class="field field-row">
+                  <button class="toggle" id="charge-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.charging">充电中</span></button>
+                  <button class="toggle" id="offline-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.offline">离线</span></button>
+                  <button class="toggle" id="pin-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.pin">固定到任务栏</span></button>
+                </div>
+                <details class="demo-details"><summary data-i18n="demo.more">调整外观与提醒</summary><div class="field">
+                  <label class="field-label" data-app="settings.tray_style.title">托盘图标样式</label>
+                  <div class="seg seg-sm" id="style-seg">
+                    <button class="seg-item is-active" data-style="capsule" data-app="settings.tray_style.capsule">胶囊</button>
+                    <button class="seg-item" data-style="vertical" data-app="settings.tray_style.vertical">竖向</button>
+                    <button class="seg-item" data-style="number" data-app="settings.tray_style.number">纯数字</button>
+                    <button class="seg-item" data-style="circle" data-app="settings.tray_style.circle">圆环</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="prio-sel" data-app="settings.tray_priority.title">多设备显示优先级</label>
+                  <div class="select-wrap">
+                    <select id="prio-sel" class="select">
+                      <option value="mouse" data-app="settings.tray_priority.mouse_first">优先鼠标</option>
+                      <option value="keyboard" data-app="settings.tray_priority.keyboard_first">优先键盘</option>
+                      <option value="headset" data-app="settings.tray_priority.audio_first">优先耳机设备</option>
+                      <option value="bluetooth" data-app="settings.tray_priority.bluetooth_first">优先蓝牙设备</option>
+                      <option value="lowest" data-app="settings.tray_priority.lowest_battery">低电量优先</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" data-app="settings.low_battery.title">低电量提醒</label>
+                  <div class="seg seg-sm" id="low-seg">
+                    <button class="seg-item" data-low="0" data-app="settings.off">关闭</button>
+                    <button class="seg-item" data-low="10">10%</button>
+                    <button class="seg-item is-active" data-low="20">20%</button>
+                    <button class="seg-item" data-low="30">30%</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" data-app="settings.theme.title">外观风格</label>
+                  <div class="seg seg-sm" id="dtheme-seg">
+                    <button class="seg-item" data-dtheme="light" data-app="settings.theme.light">浅色</button>
+                    <button class="seg-item is-active" data-dtheme="dark" data-app="settings.theme.dark">暗夜</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="glass-range"><span data-app="settings.glass.title">磨砂通透度</span><output id="glass-out">25</output></label>
+                  <input type="range" id="glass-range" min="0" max="100" step="5" value="25" class="range">
+                </div>
+                </details><p class="console-note" data-i18n="demo.note">交互模拟，不访问硬件。示例设备不代表所有连接模式均受支持。</p>
+              </aside>
+            </div>
+          </div>
+
+          <!-- 实机截图 -->
+          <div class="stage-pane" data-pane="shots" id="stage-shots" role="tabpanel" aria-labelledby="tab-shots" hidden>
+            <div class="shots">
+              <figure class="shot">
+                <div class="shot-frame"><img class="theme-shot" data-shot="flyout" src="assets/shots/preview-dark-flyout.png" width="380" height="540" alt="" loading="lazy"></div>
+                <figcaption data-i18n="shots.flyout">单击托盘图标弹出设备面板：大号电量、连接状态与更新时间。</figcaption>
+              </figure>
+              <figure class="shot">
+                <div class="shot-frame"><img class="theme-shot" data-shot="settings" src="assets/shots/preview-dark-settings.png" width="540" height="680" alt="" loading="lazy"></div>
+                <figcaption data-i18n="shots.settings">偏好设置：托盘样式、显示优先级、提醒阈值与识别模式。</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 核心特性 Bento Grid ============ -->
+    <section class="section" id="features">
+      <div class="container">
+        <header class="sec-head reveal">
+          <span class="kicker" data-i18n="feat.kicker">核心特性</span>
+          <h2 data-i18n="feat.title">恰到好处，才是好工具。</h2>
+          <p data-i18n="feat.sub">常看的信息留在眼前，偶尔用的设置收进面板。</p>
+        </header>
+
+        <div class="bento">
+          <!-- 托盘样式 -->
+          <article class="card spot reveal b-tray">
+            <div class="card-copy">
+              <h3 data-i18n="f.tray.t">电量抬眼可见</h3>
+              <p data-i18n="f.tray.d">胶囊、竖向、数字与圆环。挑一种顺眼的样式，再让最关心的设备优先显示。</p>
+            </div>
+            <div class="viz tray-styles" id="viz-tray">
+              <div class="ts" data-style="capsule"><div class="ts-icon"></div><span data-app="settings.tray_style.capsule">胶囊</span></div>
+              <div class="ts" data-style="vertical"><div class="ts-icon"></div><span data-app="settings.tray_style.vertical">竖向</span></div>
+              <div class="ts" data-style="number"><div class="ts-icon"></div><span data-app="settings.tray_style.number">纯数字</span></div>
+              <div class="ts" data-style="circle"><div class="ts-icon"></div><span data-app="settings.tray_style.circle">圆环</span></div>
+            </div>
+          </article>
+
+          <!-- 多设备 / 多协议 -->
+          <article class="card spot reveal b-dev">
+            <div class="card-copy">
+              <h3 data-i18n="f.dev.t">2.4G 与蓝牙，一个面板看全</h3>
+              <p data-i18n="f.dev.d">受支持的 2.4G 接收器、标准 BLE 电量服务与经典蓝牙耳机，集中查看。</p>
+            </div>
+            <div class="viz orbit" aria-hidden="true">
+              <div class="orbit-ring r1"></div>
+              <div class="orbit-ring r2"></div>
+              <div class="orbit-core"><img src="assets/logo-64.png" width="44" height="44" alt=""></div>
+              <div class="orbit-track t1">
+                <span class="orb" style="--a:0deg"><svg class="ico i-mouse" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-mouse"></use></svg></span>
+                <span class="orb" style="--a:120deg"><svg class="ico i-keyboard" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-keyboard"></use></svg></span>
+                <span class="orb" style="--a:240deg"><svg class="ico i-headset" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-headset"></use></svg></span>
+              </div>
+              <div class="orbit-track t2">
+                <span class="orb orb-sm" style="--a:60deg"><svg class="ico i-bluetooth" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-bluetooth"></use></svg></span>
+                <span class="orb orb-sm" style="--a:180deg"><svg class="ico i-receiver24g" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-receiver24g"></use></svg></span>
+                <span class="orb orb-sm" style="--a:300deg"><svg class="ico i-gamepad" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-gamepad"></use></svg></span>
+              </div>
+            </div>
+            <ul class="tag-row">
+              <li>Logitech HID++</li><li>Razer</li><li>ROG Omni</li><li>HyperX</li><li>BLE 0x180F</li><li>XInput</li>
+            </ul>
+          </article>
+
+          <!-- 任务栏固定 -->
+          <article class="card spot reveal b-task">
+            <div class="card-copy">
+              <h3 data-i18n="f.task.t">不止一台，也不挤在一起。</h3>
+              <p data-i18n="f.task.d">将多台设备固定到任务栏。切换横排或上下排列，可选半透明底框；全屏时自动隐藏。</p>
+            </div>
+            <div class="viz mini-bar" id="viz-task">
+              <div class="mb-bar">
+                <div class="mb-widget" id="mb-widget" data-layout="stacked"></div>
+                <span class="mb-sep"></span>
+                <span class="mb-tray" id="mb-tray" tabindex="0" role="button" aria-describedby="mb-tip" data-i18n-attr="aria-label:demo.tooltip"></span>
+                <span class="mb-clock">22:16</span>
+                <div class="mb-tip" id="mb-tip"></div>
+              </div>
+              <div class="mb-ctrl">
+                <button class="chip is-active" data-mb-layout="stacked" data-app="settings.taskbar_layout.stacked">图标在上方（更窄）</button>
+                <button class="chip" data-mb-layout="inline" data-app="settings.taskbar_layout.inline">图标在左侧</button>
+                <button class="chip" id="mb-backdrop" aria-pressed="false" data-app="settings.taskbar_backdrop.title">任务栏文字底框</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- 低电量提醒 -->
+          <article class="card spot reveal b-alert">
+            <div class="card-copy">
+              <h3 data-i18n="f.alert.t">该充电时提醒，不反复催</h3>
+              <p data-i18n="f.alert.d">10%、20%、30% 或关闭。同一读数不重复提醒，充电或充满时不打扰。未知电量不会冒充 0%。</p>
+            </div>
+            <div class="viz alert-viz" id="viz-alert">
+              <div class="av-meter">
+                <div class="av-num"><b id="av-num">64</b><small>%</small></div>
+                <div class="av-rail"><div class="av-fill" id="av-fill"></div><div class="av-mark" id="av-mark"></div></div>
+              </div>
+              <div class="av-toast" id="av-toast"><svg class="ico i-headset" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-headset"></use></svg><span id="av-toast-text">Bluetooth Headset · 19%</span></div>
+            </div>
+          </article>
+
+          <!-- 个性化 -->
+          <article class="card spot reveal b-pers">
+            <div class="card-copy">
+              <h3 data-i18n="f.pers.t">名字、图标、颜色，随你定</h3>
+              <p data-i18n="f.pers.d">给设备起个名字，换一个图标与颜色。深浅主题、磨砂通透度，也由你决定。</p>
+            </div>
+            <div class="viz pers-viz">
+              <div class="pv-card">
+                <span class="pv-icon" id="pv-icon"><svg class="ico i-mouse" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-mouse"></use></svg></span>
+                <input class="pv-name" id="pv-name" maxlength="24" data-i18n-attr="value:f.pers.sample;aria-label:f.pers.aria" value="办公鼠标">
+                <svg class="ico i-edit pv-edit" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-edit"></use></svg>
+              </div>
+              <div class="pv-row" id="pv-icons">
+                <button class="pv-pick is-active" data-icon="mouse" aria-label="mouse"><svg class="ico i-mouse" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-mouse"></use></svg></button>
+                <button class="pv-pick" data-icon="keyboard" aria-label="keyboard"><svg class="ico i-keyboard" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-keyboard"></use></svg></button>
+                <button class="pv-pick" data-icon="headset" aria-label="headset"><svg class="ico i-headset" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-headset"></use></svg></button>
+                <button class="pv-pick" data-icon="gamepad" aria-label="gamepad"><svg class="ico i-gamepad" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-gamepad"></use></svg></button>
+                <button class="pv-pick" data-icon="bluetooth" aria-label="bluetooth"><svg class="ico i-bluetooth" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-bluetooth"></use></svg></button>
+                <button class="pv-pick" data-icon="receiver24g" aria-label="receiver"><svg class="ico i-receiver24g" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-receiver24g"></use></svg></button>
+              </div>
+              <div class="pv-row" id="pv-colors">
+                <button class="pv-swatch is-active" style="--c:#10b981" data-color="#10B981" aria-label="#10B981"></button>
+                <button class="pv-swatch" style="--c:#3b82f6" data-color="#3B82F6" aria-label="#3B82F6"></button>
+                <button class="pv-swatch" style="--c:#a78bfa" data-color="#A78BFA" aria-label="#A78BFA"></button>
+                <button class="pv-swatch" style="--c:#f59e0b" data-color="#F59E0B" aria-label="#F59E0B"></button>
+                <button class="pv-swatch" style="--c:#f43f5e" data-color="#F43F5E" aria-label="#F43F5E"></button>
+                <code class="pv-hex" id="pv-hex">#10B981</code>
+              </div>
+            </div>
+          </article>
+
+          <!-- 原生架构 + 签名更新 -->
+          <article class="card spot reveal b-native">
+            <div class="card-copy">
+              <h3 data-i18n="f.native.t">Rust + GPUI，原生而安静</h3>
+              <p data-i18n="f.native.d">Rust + GPUI 原生界面，Win32 / GDI 托盘与提示。支持开机自启，面板按需启动，关闭约 30 秒后释放界面进程。</p>
+            </div>
+            <div class="viz native-viz">
+              <div class="stats">
+                <div class="stat"><b class="count" data-to="3">3</b><span data-i18n="f.native.s1">种界面语言</span></div>
+                <div class="stat"><b class="count" data-to="1">1</b><span data-i18n="f.native.s2">个 EXE，免安装</span></div>
+                <div class="stat"><b class="count" data-to="7">7</b><span data-i18n="f.native.s3">档轮询间隔 5–300 秒</span></div>
+              </div>
+              <ol class="pipe" id="pipe">
+                <li data-i18n="f.native.p1">检查</li>
+                <li data-i18n="f.native.p2">续传下载</li>
+                <li>SHA-256</li>
+                <li>Ed25519</li>
+                <li data-i18n="f.native.p3">替换 · 可回退</li>
+              </ol>
+              <p class="pipe-cap" data-i18n="f.native.cap">自动更新：续传下载，完成 SHA-256 与 Ed25519 校验后再替换程序。</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 界面预览与对比 ============ -->
+    <section class="section" id="preview">
+      <div class="container">
+        <header class="sec-head reveal">
+          <span class="kicker" data-i18n="pv.kicker">界面预览</span>
+          <h2 data-i18n="pv.title">你的桌面，你的光线。</h2>
+          <p data-i18n="pv.sub">查看仓库中的真实界面截图，或拖动分界线对比深浅主题。</p>
+        </header>
+        <div class="preview reveal">
+          <div class="seg pv-tabs" role="group" id="pv-tabs" aria-label="Screenshot controls">
+            <button class="seg-item is-active" aria-pressed="true" data-pv="flyout" data-i18n="pv.tab.flyout">设备面板</button>
+            <button class="seg-item" aria-pressed="false" data-pv="settings" data-i18n="pv.tab.settings">偏好设置</button>
+            <button class="seg-item" aria-pressed="false" data-pv="compare" data-i18n="pv.tab.compare">主题对比</button>
+            <span class="seg-thumb" aria-hidden="true"></span>
+          </div>
+
+          <div class="pv-stage spot">
+            <div class="ba" id="ba" data-kind="flyout">
+              <img class="ba-img ba-light" id="ba-light" src="assets/shots/preview-light-flyout.png" alt="" draggable="false">
+              <img class="ba-img ba-dark" id="ba-dark" src="assets/shots/preview-dark-flyout.png" alt="" draggable="false">
+              <input type="range" class="ba-handle" id="ba-handle" step="1" min="0" max="100" value="50" data-i18n-attr="aria-label:pv.handle"><span class="ba-knob" aria-hidden="true">↔</span>
+              <span class="ba-tag ba-tag-l" data-app="settings.theme.light">浅色</span>
+              <span class="ba-tag ba-tag-r" data-app="settings.theme.dark">暗夜</span>
+            </div>
+
+          </div>
+          <ul class="pv-notes">
+            <li data-i18n="pv.n1">截图为仓库现有素材，部分版本较早，界面以当前程序为准。</li>
+            <li data-i18n="pv.n2">中文、English、Русский 三种界面语言。</li>
+            <li data-i18n="pv.n3">俄文截图暂缺，选择俄文时展示英文实机图。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 支持设备速查 ============ -->
+    <section class="section" id="devices">
+      <div class="container">
+        <header class="sec-head reveal">
+          <span class="kicker" data-i18n="dv.kicker">支持设备</span>
+          <h2 data-i18n="dv.title">哪些设备可以使用？</h2>
+          <p data-i18n="dv.sub">精选协议与代表型号速查。同品牌不等于全系支持；接收器、固件与连接模式都可能影响结果。</p>
+        </header>
+
+        <div class="dv-tools reveal">
+          <label class="search">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input type="search" id="dv-search" autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:dv.search;aria-label:dv.search">
+            <kbd>/</kbd>
+          </label>
+          <div class="chips" id="dv-cats" role="group"></div>
+        </div>
+        <p class="dv-count reveal" id="dv-count" aria-live="polite"></p>
+        <div class="dv-grid" id="dv-grid"></div>
+        <button class="btn btn-ghost dv-more" id="dv-more" aria-controls="dv-grid" aria-expanded="false" data-i18n="dv.more">查看全部 {count} 组</button>
+        <div class="dv-empty" id="dv-empty" hidden>
+          <p data-i18n="dv.empty">没有找到匹配项。试试品牌、型号或协议名，也可以提交设备适配申请。</p>
+        </div>
+
+        <!-- 识别模式说明 -->
+        <div class="modes reveal">
+          <div class="mode">
+            <span class="mode-tag" data-app="settings.engine_mode.normal">普通模式</span>
+            <p data-i18n="dv.m1">默认按已登记规则识别，保留精确型号名称与图标。</p>
+          </div>
+          <div class="mode">
+            <span class="mode-tag mode-exp" data-app="settings.engine_mode.compatible">兼容模式（实验性）</span>
+            <p data-i18n="dv.m2">在已登记的共享接收器上识别同源子设备；扩展识别设备使用通用名称与品类图标。</p>
+          </div>
+          <div class="mode">
+            <span class="mode-tag mode-exp" data-app="settings.unknown_probe.title">探测未知设备（实验性）</span>
+            <p data-i18n="dv.m3">兼容模式下的独立开关，默认关闭。仅对符合条件的未知设备作只读探测，可复制脱敏诊断。</p>
+          </div>
+        </div>
+
+        <div class="cta-card spot reveal">
+          <div>
+            <h3 data-i18n="dv.cta.t">你的设备还不在列表里？</h3>
+            <p data-i18n="dv.cta.d">先开启兼容模式与未知设备探测并重新扫描；确认官方驱动或其他软件可读取准确电量后，再提交申请。</p>
+          </div>
+          <div class="cta-actions">
+            <a class="btn btn-primary" id="issue-btn" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues/new?template=device-support.zh-CN.yml" target="_blank" rel="noopener">
+              <svg class="ico i-update rot180" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-update"></use></svg><span data-i18n="dv.cta.btn">提交我的设备适配请求</span>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/blob/main/docs/device-support.md" target="_blank" rel="noopener" data-i18n="dv.cta.guide">设备信息采集说明</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ 页脚 ============ -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="foot-brand">
+        <img src="assets/logo-32.png" width="20" height="20" alt="">
+        <span data-i18n="brand">无线设备电量</span>
+        <span class="foot-dim">© 2026 ZGMFX01A</span>
+      </div>
+      <nav class="foot-links">
+        <a href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases" target="_blank" rel="noopener" data-i18n="foot.releases">发布页</a>
+        <a href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues" target="_blank" rel="noopener" data-i18n="foot.feedback">反馈问题</a>
+        <a href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/blob/main/LICENSE" target="_blank" rel="noopener" data-i18n="foot.license">非商业许可证</a>
+      </nav>
+    </div>
+    <p class="container foot-note" data-i18n="foot.note">仅供个人学习和非商业使用；商业用途需事先获得著作权人的书面授权。各品牌名称归其所有者所有。</p>
+  </footer>
+
+  <noscript><p class="noscript">交互演示、设备搜索与语言切换需要 JavaScript。下载按钮仍可打开 GitHub Releases。 / JavaScript enables the demo, search and language controls. Downloads remain available on GitHub Releases.</p></noscript>
+  <script src="js/app-strings.js"></script>
+  <script src="js/i18n.js"></script>
+  <script src="js/devices.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
