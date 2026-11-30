@@ -23,7 +23,7 @@ No more opening driver apps one by one, or remembering to charge only after a pe
 
 <br/>
 
-[**⬇ Download for Windows**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [What's new](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Report an issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
+[**⬇ Download for Windows**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Product website](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [What's new](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Report an issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
 
 <sub>[Highlights](#features) · [Preview](#preview) · [Quick Start](#quick-start) · [Devices](#devices) · [Compatible Mode](#compatible-mode) · [FAQ](#faq)</sub>
 

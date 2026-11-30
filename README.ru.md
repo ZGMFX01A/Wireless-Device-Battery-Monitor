@@ -23,7 +23,7 @@
 
 <br/>
 
-[**⬇ Скачать для Windows**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Что нового](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Сообщить о проблеме](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
+[**⬇ Скачать для Windows**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Сайт проекта](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [Что нового](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Сообщить о проблеме](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
 
 <sub>[Возможности](#features) · [Скриншоты](#preview) · [Быстрый старт](#quick-start) · [Устройства](#devices) · [Совместимый режим](#compatible-mode) · [Вопросы](#faq)</sub>
 

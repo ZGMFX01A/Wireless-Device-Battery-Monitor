@@ -23,7 +23,7 @@
 
 <br/>
 
-[**⬇ 下载 Windows 版**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [查看更新](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [反馈问题](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
+[**⬇ 下载 Windows 版**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [产品主页](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [查看更新](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [反馈问题](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
 
 <sub>[功能亮点](#features) · [界面预览](#preview) · [快速上手](#quick-start) · [支持设备](#devices) · [兼容模式](#compatible-mode) · [常见问题](#faq)</sub>
 
