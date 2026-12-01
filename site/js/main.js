@@ -50,7 +50,7 @@ function tooltipContent() {
 }
 function renderDemo() {
   $('#fly-list').innerHTML = devices.map(d => `<article class="device-card" data-device="${d.id}" data-tone="${tone(d)}">
-    <div class="device-top"><span class="device-brand">${d.brand}</span><span class="device-status">${htmlEscape(status(d))}</span><button class="device-pin ${d.pinned ? 'is-active' : ''}" data-pin="${d.id}" aria-pressed="${d.pinned}" aria-label="${htmlEscape(t('demo.pin'))}: ${htmlEscape(d.name)}">${icon('pin')}</button></div>
+    <div class="device-top"><span class="device-brand">${htmlEscape(d.brand)}</span><span class="device-status">${htmlEscape(status(d))}</span><button class="device-pin ${d.pinned ? 'is-active' : ''}" data-pin="${d.id}" aria-pressed="${d.pinned}" aria-label="${htmlEscape(t('demo.pin'))}: ${htmlEscape(d.name)}">${icon('pin')}</button></div>
     <div class="device-main"><span class="device-name">${htmlEscape(d.name)}</span><span class="device-value">${d.offline ? '–' : d.level}<small>${d.offline ? '' : '%'}</small></span></div>
     <div class="device-meter"><span style="width:${d.offline ? 0 : d.level}%"></span></div>
     <div class="device-foot"><span>${htmlEscape(appText('device.'+(d.id === 'headset' ? 'bluetooth' : d.id)))}</span><span>${d.offline ? '–' : htmlEscape(appText('device.updated_at').replace('{time}','22:16'))}</span></div></article>`).join('');
@@ -62,7 +62,6 @@ function renderDemo() {
   $('#pin-btn').setAttribute('aria-pressed', d.pinned);
   $$('#dev-seg button').forEach(b => { b.classList.toggle('is-active',b.dataset.device === selected); b.setAttribute('aria-pressed',b.dataset.device === selected); });
   $('#tray-icon').innerHTML = glyph(trayDevice());
-  $('#tray-icon').title = trayDevice().name+' · '+(trayDevice().offline ? appText('device.offline') : trayDevice().level+'%');
   $('#tb-widget').innerHTML = pinnedContent(devices.filter(d => d.pinned));
   $('#tray-tip').innerHTML = tooltipContent();
   $('#mb-widget').innerHTML = pinnedContent(devices.slice(0,2));
@@ -131,7 +130,6 @@ function setLanguage(lang) {
   locale = lang;
   root.lang = {zh:'zh-CN',en:'en',ru:'ru'}[lang];
   $$('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
-  $$('[data-i18n-html]').forEach(el => el.innerHTML = t(el.dataset.i18nHtml));
   $$('[data-app]').forEach(el => el.textContent = appText(el.dataset.app));
   translateAttributes('[data-i18n-attr]','data-i18n-attr',t);
   translateAttributes('[data-app-attr]','data-app-attr',appText);
@@ -148,7 +146,7 @@ function setLanguage(lang) {
   renderDevices();
   renderDemo();
   storePreference('wdbm-lang',lang);
-  document.title = (lang === 'zh' ? '无线设备电量监控' : 'Wireless Device Battery Monitor')+' · '+t('hero.title').replace(/<[^>]*>/g,' ');
+  document.title = (lang === 'zh' ? '无线设备电量监控' : 'Wireless Device Battery Monitor')+' · '+t('hero.title.line1')+' '+t('hero.title.line2');
 }
 function renderDevices() {
   const query = $('#dv-search').value.trim().toLocaleLowerCase();
@@ -250,14 +248,20 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
     const languageOpen = !$('#lang-menu').hidden;
     const trayMenuOpen = $('#tray-menu').classList.contains('is-open');
-    const panelFocused = $('#flyout').contains(document.activeElement);
+    const active = document.activeElement;
+    const panelFocused = $('#flyout').contains(active);
+    const deskFocused = $('#desk').contains(active);
+    const typingOutsideDesk = !deskFocused && active && ['INPUT','TEXTAREA','SELECT'].includes(active.tagName);
     languageMenu(false);
     $('#tray-menu').classList.remove('is-open');
     $('#tray-tip').classList.remove('is-open');
     $('#mb-tip').classList.remove('is-open');
     if(languageOpen) $('#lang-btn').focus();
     else if(trayMenuOpen) $('#tray-icon').focus();
-    else { setFlyout(false); if(panelFocused) $('#tray-icon').focus(); }
+    else if(!typingOutsideDesk && (deskFocused || !active || active === document.body)) {
+      setFlyout(false);
+      if(panelFocused) $('#tray-icon').focus();
+    }
   }
   if(e.key==='/' && !e.ctrlKey && !e.metaKey && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)){e.preventDefault();$('#dv-search').focus();}
   const group=e.target.closest('[role=tablist]');
@@ -310,8 +314,10 @@ async function loadRelease(){
     if(asset.size>0)$('#dl-meta').textContent=(asset.size/1024/1024).toFixed(1)+' MB';
   }catch{/* Offline, rate-limited or blocked: the Releases link remains usable. */}
 }
-const preferred=readPreference('wdbm-lang') || (navigator.language.startsWith('zh')?'zh':navigator.language.startsWith('ru')?'ru':'en');
+const browserLang = (navigator.language || '').toLowerCase();
+const preferred=readPreference('wdbm-lang') || (browserLang.startsWith('zh')?'zh':browserLang.startsWith('ru')?'ru':'en');
 $('#av-num').textContent='19';$('#av-fill').style.width='19%';
+syncSegments('#low-seg','low',low);
 setLanguage(['zh','en','ru'].includes(preferred)?preferred:'zh');
 setTheme(root.dataset.theme);
 setFlyout(true);

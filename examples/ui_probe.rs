@@ -393,9 +393,69 @@ fn visual(exe: &Path, out: &Path) -> Result<Value> {
     ui.state["keyboard_reply"] = json!({"id":job["id"],"result":{"Err":"receiver unavailable"}});
     ui.update()?;
     ui.photo("Ru-keyboard-error")?;
+    ui.primary("Keyboard-rescan")?;
+    let scan = ui.p.json(|v| v.get("DeviceRequest").is_some())?["DeviceRequest"].clone();
+    ui.state["keyboard_reply"] = json!({"id":scan["id"],"result":{"Ok":null}});
+    ui.update()?;
+    ui.primary("Keyboard-detected")?;
+    let bind = ui.p.json(|v| v.get("DeviceRequest").is_some())?["DeviceRequest"].clone();
+    require(
+        bind["bind"] == "spare",
+        "wrong keyboard selected after rescan",
+    )?;
+    ui.state["keyboard_reply"] = json!({"id":bind["id"],"result":{"Err":"Battery read failed: AK820Pro battery query timed out"}});
+    for lang in ["Zh", "En", "Ru"] {
+        ui.state["prefs"]["lang"] = json!(lang);
+        ui.update()?;
+        ui.photo(&format!("{lang}-keyboard-read-error"))?;
+    }
+    ui.primary("Keyboard-bind-retry")?;
+    let retry = ui.p.json(|v| v.get("DeviceRequest").is_some())?["DeviceRequest"].clone();
+    require(
+        retry["bind"] == bind["bind"] && retry["id"] != bind["id"],
+        "retry must use a new request for the selected keyboard",
+    )?;
+    ui.state["keyboard_reply"] = json!({"id":retry["id"],"result":{"Err":"Could not save device settings: Access is denied"}});
+    ui.update()?;
+    ui.photo("Ru-keyboard-save-error")?;
     ui.p.close()?;
+    for (theme, lang, connection) in [
+        ("Dark", "Ru", "Usb"),
+        ("Dark", "Ru", "Rf24"),
+        ("Light", "Zh", "Usb"),
+    ] {
+        // Isolate the scene state from earlier binding dialogs.
+        let mut ui = Ui::new(exe, out)?;
+        ui.state = fixture();
+        ui.state["prefs"]["theme"] = json!(theme);
+        ui.state["prefs"]["lang"] = json!(lang);
+        ui.state["rows"] = json!([{
+            "device": {
+                "id": "hid:3554:fb5a:Mouse:container:kiro-ui-fixture",
+                "name": "Red Square Kiro",
+                "kind": "Mouse",
+                "identity": {
+                    "model_key": "redsquare:3554:fb5a",
+                    "category": "Mouse",
+                    "connection": connection,
+                    "battery": "Present"
+                }
+            },
+            "battery": {"raw":95,"display":95,"charge":"Discharging","source":"Compx","mv":null},
+            "sampled": 0, "error": null
+        }]);
+        ui.state["rows"][0]["battery"]["source"] = json!(if connection == "Usb" {
+            "AulaJm"
+        } else {
+            "Compx"
+        });
+        ui.update()?;
+        ui.open("Flyout")?;
+        ui.photo(&format!("Kiro-{theme}-{lang}-{connection}"))?;
+        ui.p.close()?;
+    }
     Ok(
-        json!({"ok":true,"cases":results,"state_screenshots":4,"warning_screenshots":3,"russian_dialog_and_narrow_cases":7}),
+        json!({"ok":true,"cases":results,"state_screenshots":4,"warning_screenshots":3,"russian_dialog_and_narrow_cases":7,"binding_error_screenshots":4,"binding_retry":true,"kiro_connection_screenshots":3}),
     )
 }
 fn glass(exe: &Path, out: &Path) -> Result<Value> {

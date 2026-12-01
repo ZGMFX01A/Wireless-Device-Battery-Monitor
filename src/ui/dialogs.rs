@@ -343,18 +343,21 @@ impl Panel {
                             .text_center(),
                         )
                     }
-                    Some(Err(_)) => {
-                        body = body.child(txt(
-                            self.t(if binding {
-                                "device.add_failed"
-                            } else if kind == Kind::Keyboard {
-                                "toast.hid_scan_failed"
-                            } else {
-                                "toast.bluetooth_scan_failed"
-                            }),
-                            12.,
-                            rgb(RED).into(),
-                        ))
+                    Some(Err(error)) => {
+                        body = body.child(
+                            txt(
+                                strings::device_request_failure(
+                                    locale(&self.state.prefs),
+                                    kind,
+                                    binding,
+                                    error,
+                                ),
+                                12.,
+                                rgb(RED).into(),
+                            )
+                            .w_full()
+                            .whitespace_normal(),
+                        )
                     }
                     Some(Ok(())) => {
                         let mut count = 0;

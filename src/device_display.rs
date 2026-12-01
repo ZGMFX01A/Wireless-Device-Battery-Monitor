@@ -203,6 +203,17 @@ fn category_icon(category: DeviceCategory) -> Option<DeviceIcon> {
     }
 }
 
+/// Describe the selected transport, independently of charging state.
+pub fn connection_label(device: &Descriptor, locale: Locale) -> Option<&'static str> {
+    let key = match device.identity.as_ref()?.connection {
+        ConnectionKind::Usb => "device.connection.usb",
+        ConnectionKind::Rf24 => "device.connection.rf24",
+        ConnectionKind::Bluetooth => "device.connection.bluetooth",
+        ConnectionKind::Unknown => return None,
+    };
+    Some(label(locale, key))
+}
+
 /// Localize only a generic name explicitly marked by the identity resolver.
 /// Exact model names, system-provided names, and user aliases remain unchanged.
 pub fn display_name(device: &Descriptor, locale: Locale) -> String {
@@ -633,6 +644,29 @@ mod tests {
             display_name(&device, Locale::Ru),
             "MCHOSE Приёмник 2,4 ГГц (Канал клавиатуры)"
         );
+    }
+
+    #[test]
+    fn connection_labels_follow_transport_and_leave_unknown_unlabelled() {
+        for (connection, expected) in [
+            (ConnectionKind::Usb, Some("USB 有线")),
+            (ConnectionKind::Rf24, Some("2.4 GHz 无线")),
+            (ConnectionKind::Bluetooth, Some("蓝牙")),
+            (ConnectionKind::Unknown, None),
+        ] {
+            let device = descriptor(
+                DeviceCategory::Mouse,
+                connection,
+                BatteryCapability::Present,
+                None,
+            );
+            assert_eq!(connection_label(&device, Locale::Zh), expected);
+            if expected.is_some() {
+                for locale in [Locale::En, Locale::Ru] {
+                    assert!(connection_label(&device, locale).is_some());
+                }
+            }
+        }
     }
 
     #[test]

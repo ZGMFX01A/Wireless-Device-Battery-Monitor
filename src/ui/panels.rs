@@ -334,6 +334,7 @@ impl Panel {
     }
     fn card(&self, r: &Row, k: Skin, cx: &mut Context<Self>) -> Stateful<Div> {
         let d = &r.device;
+        let kiro = d.id.starts_with("hid:3554:fb5a:Mouse:");
         let id = d.id.clone();
         let name = self.state.row_name(r);
         let b = r.battery;
@@ -420,7 +421,7 @@ impl Panel {
             .bg(rgba(bg << 8 | if k.dark { 34 } else { 23 }))
             .border_1()
             .border_color(rgba(bg << 8 | if k.dark { 22 } else { 12 }));
-        let labels = row()
+        let mut labels = row()
             .min_w_0()
             .flex_1()
             .flex_wrap()
@@ -433,6 +434,12 @@ impl Panel {
                     .min_w_0()
                     .child(txt(st, 11., k.card_secondary()).whitespace_normal()),
             );
+        if kiro
+            && let Some(connection) =
+                crate::device_display::connection_label(d, locale(&self.state.prefs))
+        {
+            labels = labels.child(txt(connection, 11., k.card_secondary()));
+        }
         let edit_device = d.clone();
         let pin_id = id.clone();
         let pinned = self.state.prefs.taskbar_pinned(&id);
@@ -524,6 +531,7 @@ impl Panel {
             .map(|v| self.t("device.updated_at").replace("{time}", &v))
             .unwrap_or_else(|| self.t("device.wait_update").into());
         let ty = self.t(match d.kind {
+            Kind::Mouse if kiro => "device.mouse_short",
             Kind::Mouse => "device.mouse",
             Kind::Keyboard => "device.keyboard",
             Kind::Bluetooth => "device.bluetooth",

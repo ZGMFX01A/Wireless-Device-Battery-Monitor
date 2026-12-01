@@ -1227,16 +1227,17 @@ mod audit_tray {
         assert_ne!(themed.icon, named.icon);
         assert_eq!(themed.menu, named.menu);
 
-        let before_pin = TrayView::of(&st, a);
-        let id = st.rows[0].device.id.clone();
+        let before_toggle = TrayView::of(&st, a);
+        assert_eq!(before_toggle.taskbar.items.len(), 2);
+        let second_id = st.rows[1].device.id.clone();
         assert!(
             st.prefs
-                .change(&Command::ToggleTaskbarDevice(id), &st.candidates)
+                .change(&Command::ToggleTaskbarDevice(second_id), &st.candidates)
         );
         let after_pin = TrayView::of(&st, a);
-        assert_eq!(after_pin.icon, before_pin.icon);
-        assert_eq!(after_pin.menu, before_pin.menu);
-        assert_ne!(after_pin.taskbar, before_pin.taskbar);
+        assert_eq!(after_pin.icon, before_toggle.icon);
+        assert_eq!(after_pin.menu, before_toggle.menu);
+        assert_ne!(after_pin.taskbar, before_toggle.taskbar);
         assert_eq!(after_pin.taskbar.items.len(), 1);
 
         assert!(st.prefs.change(

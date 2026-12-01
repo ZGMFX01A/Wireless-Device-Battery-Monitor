@@ -104,15 +104,16 @@ pub struct Content {
 }
 
 impl Content {
-    /// 从当前应用状态提取任务栏展示快照，离线或休眠设备自动隐藏。
+    /// 从当前应用状态提取任务栏展示快照：默认显示所有已绑定在线设备，排除用户主动取消勾选及离线/休眠设备。
     pub fn of(state: &State, dark_taskbar: bool) -> Self {
         let items = state
-            .prefs
-            .taskbar_devices
+            .rows
             .iter()
-            .filter_map(|id| {
-                let row = state.rows.iter().find(|r| &r.device.id == id)?;
-                if !state.prefs.bound(&row.device) || row.error.is_some() {
+            .filter_map(|row| {
+                if !state.prefs.bound(&row.device)
+                    || !state.prefs.taskbar_pinned(&row.device.id)
+                    || row.error.is_some()
+                {
                     return None;
                 }
                 let battery = row.battery?;
@@ -170,6 +171,25 @@ enum SyncReason {
     Obstacles,
     Poll,
     DisplayChanged,
+}
+
+impl SyncReason {
+    /// 合并右键菜单打开期间暂缓的同步请求，保留更强的重绘/重排语义。
+    fn merge(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Reset, _) | (_, Self::Reset) => Self::Reset,
+            (Self::DisplayChanged, _) | (_, Self::DisplayChanged) => Self::DisplayChanged,
+            (
+                Self::ContentChanged { anchor_reset: a },
+                Self::ContentChanged { anchor_reset: b },
+            ) => Self::ContentChanged {
+                anchor_reset: a || b,
+            },
+            (c @ Self::ContentChanged { .. }, _) | (_, c @ Self::ContentChanged { .. }) => c,
+            (Self::Obstacles, _) | (_, Self::Obstacles) => Self::Obstacles,
+            (Self::Poll, Self::Poll) => Self::Poll,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +361,8 @@ struct WidgetState {
     window: HWND,
     shell_event_pending: bool,
     menu_open: bool,
+    /// 右键菜单模态循环期间暂缓的同步原因，关闭菜单后立即补齐重绘与布局。
+    deferred_sync: Option<SyncReason>,
     content: Content,
     dpi: u32,
     tb_hwnd: isize,
@@ -387,7 +409,7 @@ struct ObstacleScanner {
 }
 
 impl ObstacleScanner {
-    fn start(widget_hwnd: HWND, initial_active: bool) -> Self {
+    fn start(host_hwnd: HWND, initial_active: bool) -> Self {
         let shared = Arc::new((
             Mutex::new(ScannerShared {
                 active: initial_active,
@@ -397,7 +419,7 @@ impl ObstacleScanner {
             Condvar::new(),
         ));
         let worker_shared = shared.clone();
-        let target_hwnd = widget_hwnd as isize;
+        let target_hwnd = host_hwnd as isize;
         let worker = thread::Builder::new()
             .name("taskbar-obstacle-scanner".into())
             .spawn(move || scanner_loop(target_hwnd, worker_shared))
@@ -485,7 +507,7 @@ impl Drop for ComGuard {
     }
 }
 
-fn scanner_loop(widget_hwnd: isize, shared: Arc<(Mutex<ScannerShared>, Condvar)>) {
+fn scanner_loop(host_hwnd: isize, shared: Arc<(Mutex<ScannerShared>, Condvar)>) {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     let _com = ComGuard(com_ok);
     let automation: Option<IUIAutomation> = if com_ok {
@@ -536,7 +558,7 @@ fn scanner_loop(widget_hwnd: isize, shared: Arc<(Mutex<ScannerShared>, Condvar)>
         if let (Some(uia), Some((cond, req))) = (&automation, &uia_cache) {
             scan_uia_taskbar_spans(uia, cond, req, tb_hwnd, tb_rect, dpi, &mut spans);
         }
-        scan_external_taskbar_windows(tb_hwnd, tb_rect, widget_hwnd as HWND, dpi, &mut spans);
+        scan_external_taskbar_windows(tb_hwnd, tb_rect, dpi, &mut spans);
         spans.sort_unstable();
         spans.dedup();
 
@@ -567,7 +589,7 @@ fn scanner_loop(widget_hwnd: isize, shared: Arc<(Mutex<ScannerShared>, Condvar)>
         };
         if notify_widget {
             unsafe {
-                PostMessageW(widget_hwnd as HWND, WM_APP_OBSTACLES, 0, 0);
+                PostMessageW(host_hwnd as HWND, WM_APP_OBSTACLES, 0, 0);
             }
         }
     }
@@ -711,13 +733,11 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
 fn scan_external_taskbar_windows(
     tb_hwnd: HWND,
     tb_rect: RECT,
-    self_hwnd: HWND,
     dpi: u32,
     out: &mut Vec<(i32, i32)>,
 ) {
     struct TopEnumCtx<'a> {
         tb_hwnd: HWND,
-        self_hwnd: HWND,
         current_pid: u32,
         tb_rect: RECT,
         tb_width: i32,
@@ -726,7 +746,7 @@ fn scan_external_taskbar_windows(
     }
     unsafe extern "system" fn enum_top_cb(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
         let ctx = unsafe { &mut *(lparam as *mut TopEnumCtx<'_>) };
-        if hwnd == ctx.self_hwnd || hwnd == ctx.tb_hwnd || unsafe { IsWindowVisible(hwnd) } == 0 {
+        if hwnd == ctx.tb_hwnd || unsafe { IsWindowVisible(hwnd) } == 0 {
             return 1;
         }
         if unsafe { IsIconic(hwnd) } != 0 || is_window_cloaked(hwnd) {
@@ -761,7 +781,6 @@ fn scan_external_taskbar_windows(
     }
 
     struct ChildEnumCtx<'a> {
-        self_hwnd: HWND,
         current_pid: u32,
         explorer_pid: u32,
         tb_width: i32,
@@ -769,7 +788,7 @@ fn scan_external_taskbar_windows(
     }
     unsafe extern "system" fn enum_child_cb(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
         let ctx = unsafe { &mut *(lparam as *mut ChildEnumCtx<'_>) };
-        if hwnd == ctx.self_hwnd || unsafe { IsWindowVisible(hwnd) } == 0 {
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
             return 1;
         }
         let mut pid = 0u32;
@@ -796,7 +815,6 @@ fn scan_external_taskbar_windows(
 
     let mut top_ctx = TopEnumCtx {
         tb_hwnd,
-        self_hwnd,
         current_pid,
         tb_rect,
         tb_width,
@@ -811,7 +829,6 @@ fn scan_external_taskbar_windows(
     }
 
     let mut child_ctx = ChildEnumCtx {
-        self_hwnd,
         current_pid,
         explorer_pid,
         tb_width,
@@ -897,7 +914,14 @@ unsafe extern "system" fn shell_event(
             .collect::<Vec<_>>()
     });
     for host in targets {
-        unsafe { PostMessageW(host, WM_APP_SHELL_CHANGED, 0, 0) };
+        if unsafe { PostMessageW(host, WM_APP_SHELL_CHANGED, 0, 0) } == 0 {
+            // 极端情况下投递失败时复位 pending 标记，防止后续事件永久被吞。
+            WIDGETS.with_borrow_mut(|all| {
+                if let Some(state) = all.get_mut(&(host as isize)) {
+                    state.shell_event_pending = false;
+                }
+            });
+        }
     }
 }
 
@@ -951,13 +975,6 @@ impl TaskbarWidget {
             if hwnd.is_null() {
                 return Err(std::io::Error::last_os_error().to_string());
             }
-            let window = match create_widget_window(hwnd, std::ptr::null_mut()) {
-                Ok(window) => window,
-                Err(error) => {
-                    DestroyWindow(hwnd);
-                    return Err(error);
-                }
-            };
             let taskbar_created_msg = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             let should_show = !content.items.is_empty();
             let scanner = ObstacleScanner::start(hwnd, should_show);
@@ -965,9 +982,11 @@ impl TaskbarWidget {
                 all.insert(
                     hwnd as isize,
                     WidgetState {
-                        window,
+                        // 延迟到 ensure_widget_window 拿到真实任务栏句柄时直接带 Owner 创建。
+                        window: std::ptr::null_mut(),
                         shell_event_pending: false,
                         menu_open: false,
+                        deferred_sync: None,
                         content,
                         dpi: 96,
                         tb_hwnd: 0,
@@ -1079,25 +1098,27 @@ fn create_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
 }
 
 fn ensure_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
-    let mut window = widget_window(host);
-    if window.is_null() {
-        window = create_widget_window(host, owner)?;
-        WIDGETS.with_borrow_mut(|all| {
-            if let Some(state) = all.get_mut(&(host as isize)) {
-                state.window = window;
-            }
-        });
-    } else if unsafe { GetWindow(window, GW_OWNER) } != owner {
-        unsafe {
-            SetLastError(0);
-            if SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize) == 0
-                && GetLastError() != 0
-            {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
+    let existing = widget_window(host);
+    if !existing.is_null() && unsafe { GetWindow(existing, GW_OWNER) } == owner {
+        return Ok(existing);
     }
-    Ok(window)
+    // Owner 不存在或发生变化时直接以目标 Owner 新建窗口并销毁旧窗口，
+    // 避免使用未文档化的 GWLP_HWNDPARENT 热切换顶级窗口跨进程 Owner。
+    let created = create_widget_window(host, owner)?;
+    WIDGETS.with_borrow_mut(|all| {
+        if let Some(state) = all.get_mut(&(host as isize)) {
+            state.window = created;
+            state.current_rect = None;
+            state.target_rect = None;
+            state.surface_committed = false;
+            state.animation = None;
+        }
+    });
+    if !existing.is_null() {
+        // 状态已切换到新窗口，销毁旧窗口触发 WM_NCDESTROY 不会误置空 state.window。
+        unsafe { DestroyWindow(existing) };
+    }
+    Ok(created)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1595,20 +1616,31 @@ fn seat_above_taskbar(hwnd: HWND, tb_hwnd: HWND, extra_flags: u32) {
 }
 
 fn ensure_above_taskbar(hwnd: HWND, tb_hwnd: HWND) {
-    if tb_hwnd.is_null() {
+    if hwnd.is_null() || tb_hwnd.is_null() {
         return;
     }
     unsafe {
-        let mut cur = GetWindow(hwnd, GW_HWNDPREV);
-        let mut steps = 0;
-        while !cur.is_null() && steps < 256 {
-            if cur == tb_hwnd {
-                seat_above_taskbar(hwnd, tb_hwnd, 0);
-                break;
+        // Shell_TrayWnd 位于 TOPMOST 层，其上方窗口极少；从 tb_hwnd 向上搜索 hwnd，
+        // 到达链顶仍未命中说明浮窗已被压到任务栏之下（含脱离 TOPMOST 带），须立即恢复。
+        let mut cur = GetWindow(tb_hwnd, GW_HWNDPREV);
+        while !cur.is_null() {
+            if cur == hwnd {
+                return;
             }
             cur = GetWindow(cur, GW_HWNDPREV);
-            steps += 1;
         }
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) == 0 {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+        seat_above_taskbar(hwnd, tb_hwnd, 0);
     }
 }
 
@@ -1665,7 +1697,20 @@ fn sync_widget(hwnd: HWND, reason: SyncReason) {
 }
 
 fn sync_widget_with_geometry(hwnd: HWND, reason: SyncReason, geometry: Option<TaskbarGeometry>) {
-    if WIDGETS.with_borrow(|all| all.get(&(hwnd as isize)).is_some_and(|s| s.menu_open)) {
+    let menu_open = WIDGETS.with_borrow_mut(|all| {
+        let Some(s) = all.get_mut(&(hwnd as isize)) else {
+            return false;
+        };
+        if s.menu_open {
+            s.deferred_sync = Some(match s.deferred_sync {
+                Some(prev) => prev.merge(reason),
+                None => reason,
+            });
+            return true;
+        }
+        false
+    });
+    if menu_open {
         return;
     }
     let snapshot = WIDGETS.with_borrow(|all| {
@@ -2685,19 +2730,24 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
         ) as u32;
         PostMessageW(window, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        WIDGETS.with_borrow_mut(|all| {
-            if let Some(state) = all.get_mut(&(hwnd as isize)) {
-                state.menu_open = false;
-            }
+        let deferred = WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(hwnd as isize))?;
+            state.menu_open = false;
+            state.deferred_sync.take()
         });
+        if let Some(reason) = deferred {
+            sync_widget(hwnd, reason);
+        }
 
+        let current_window = widget_window(hwnd);
         let mut rect = RECT::default();
-        GetWindowRect(window, &mut rect);
+        let anchor = if !current_window.is_null() && GetWindowRect(current_window, &mut rect) != 0 {
+            [(rect.left + rect.right) / 2, rect.top]
+        } else {
+            [cursor.x, cursor.y]
+        };
         match selected {
-            CMD_OPEN => emit(
-                hwnd,
-                Action::OpenFlyout([(rect.left + rect.right) / 2, rect.top]),
-            ),
+            CMD_OPEN => emit(hwnd, Action::OpenFlyout(anchor)),
             CMD_REFRESH => emit(hwnd, Action::Refresh),
             CMD_POS_TRAY_LEFT => emit(hwnd, Action::SetPosition(TaskbarPosition::TrayLeft)),
             CMD_POS_TASKBAR_LEFT => emit(hwnd, Action::SetPosition(TaskbarPosition::TaskbarLeft)),
@@ -2742,8 +2792,10 @@ unsafe extern "system" fn widget_procedure(
                 unsafe { PostMessageW(host, WM_APP_WINDOW_DESTROYED, 0, 0) };
             }
         }
+        // 全局广播消息（WM_DISPLAYCHANGE/WM_SETTINGCHANGE/WM_THEMECHANGED）会由系统直接投递给顶级 host，
+        // 此处仅转发浮窗交互与所在显示器 DPI 变更，避免双倍 sync_widget。
         WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEACTIVATE | WM_ERASEBKGND
-        | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        | WM_DPICHANGED => {
             return unsafe { SendMessageW(host, msg, w, l) };
         }
         _ => (),
@@ -3126,8 +3178,10 @@ mod tests {
             SyncReason::Poll,
             Some(offscreen_geometry(taskbar.0)),
         );
-        assert_eq!(unsafe { GetWindow(window, GW_OWNER) }, taskbar.0);
-        assert!(is_above(window, taskbar.0));
+        let current = widget_window(widget.hwnd);
+        assert_ne!(current, std::ptr::null_mut());
+        assert_eq!(unsafe { GetWindow(current, GW_OWNER) }, taskbar.0);
+        assert!(is_above(current, taskbar.0));
     }
 
     #[test]
@@ -3212,9 +3266,7 @@ mod tests {
             sampled: 1,
             held: false,
         });
-        state.prefs.taskbar_devices = vec![bt.id.clone(), kb_id.clone(), mouse_id.clone()];
-
-        // 离线或仅保留缓存（held）的设备不显示在任务栏。
+        // 默认全部已绑定在线设备均显示在任务栏；离线或仅保留缓存（held）的设备自动隐藏。
         state.rows[1].error = Some("offline".into());
         state.rows[1].held = true;
 
@@ -3225,10 +3277,10 @@ mod tests {
                 .iter()
                 .map(|i| i.id.as_str())
                 .collect::<Vec<_>>(),
-            vec![bt.id.as_str(), mouse_id.as_str()]
+            vec![mouse_id.as_str(), bt.id.as_str()]
         );
-        assert_eq!(content.items[0].percent, Some(58));
-        assert_eq!(content.items[1].percent, Some(72));
+        assert_eq!(content.items[0].percent, Some(72));
+        assert_eq!(content.items[1].percent, Some(58));
 
         // 恢复在线后自动恢复显示。
         state.rows[1].error = None;
@@ -3237,6 +3289,18 @@ mod tests {
         assert_eq!(restored.items.len(), 3);
         assert_eq!(restored.items[1].id, kb_id);
         assert_eq!(restored.items[1].charge, Charge::Charging);
+
+        // 用户取消勾选某台设备后，仅隐藏该设备，其余设备继续显示。
+        state.prefs.taskbar_hidden_devices.insert(bt.id.clone());
+        let after_hide = Content::of(&state, true);
+        assert_eq!(
+            after_hide
+                .items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![mouse_id.as_str(), kb_id.as_str()]
+        );
     }
 
     #[test]
@@ -3433,7 +3497,10 @@ mod tests {
     fn custom_device_icon_and_color_apply_only_to_icon_preserving_battery_text_color() {
         let mut st = State::demo();
         let id = st.rows[0].device.id.clone();
-        st.prefs.taskbar_devices.push(id.clone());
+        // 默认全部在线设备显示；隐藏第二台设备以独立验证单设备位图渲染。
+        st.prefs
+            .taskbar_hidden_devices
+            .insert(st.rows[1].device.id.clone());
         st.prefs.device_appearances.insert(
             id,
             crate::model::DeviceAppearance {
@@ -3667,5 +3734,41 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(50));
         assert!(!snap.scanned);
         assert!(snap.spans.is_empty());
+    }
+
+    #[test]
+    fn deferred_sync_merge_retains_strongest_redraw_and_anchor_reset() {
+        assert_eq!(
+            SyncReason::Poll.merge(SyncReason::ContentChanged {
+                anchor_reset: false
+            }),
+            SyncReason::ContentChanged {
+                anchor_reset: false
+            }
+        );
+        assert_eq!(
+            SyncReason::ContentChanged {
+                anchor_reset: false
+            }
+            .merge(SyncReason::ContentChanged { anchor_reset: true }),
+            SyncReason::ContentChanged { anchor_reset: true }
+        );
+        assert_eq!(
+            SyncReason::ContentChanged {
+                anchor_reset: false
+            }
+            .merge(SyncReason::Obstacles),
+            SyncReason::ContentChanged {
+                anchor_reset: false
+            }
+        );
+        assert_eq!(
+            SyncReason::ContentChanged { anchor_reset: true }.merge(SyncReason::DisplayChanged),
+            SyncReason::DisplayChanged
+        );
+        assert_eq!(
+            SyncReason::DisplayChanged.merge(SyncReason::Reset),
+            SyncReason::Reset
+        );
     }
 }

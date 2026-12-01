@@ -204,6 +204,7 @@ struct Slot {
     fail: u32,
     due: u64,
     interval_ms: u64,
+    last_poll: Option<u64>,
     rebaseline: bool,
 }
 fn retains_last_peripheral_sample(source: Source) -> bool {
@@ -267,13 +268,18 @@ impl Slot {
             fail: 0,
             due: t,
             interval_ms: DEFAULT_POLL_INTERVAL_SECS * 1000,
+            last_poll: None,
             rebaseline: true,
         }
     }
-    fn set_interval(&mut self, interval_ms: u64, now: u64) {
+    fn set_interval(&mut self, interval_ms: u64, minimum_ms: u64, now: u64) {
+        let interval_ms = interval_ms.max(minimum_ms);
         if self.interval_ms != interval_ms {
             self.interval_ms = interval_ms;
             self.due = now;
+        }
+        if let Some(last) = self.last_poll {
+            self.due = self.due.max(last.saturating_add(minimum_ms));
         }
     }
     fn clear_sample(&mut self) {
@@ -281,9 +287,11 @@ impl Slot {
         self.row.error = None;
         self.row.sampled = 0;
         self.row.held = false;
+        self.last_poll = None;
         self.rebaseline = true;
     }
     fn apply(&mut self, r: Result<Reading, String>, t: u64, manual: bool) {
+        self.last_poll = Some(t);
         if let Ok(r) = r
             && !retains_last_peripheral_sample(r.source)
             && !manual
@@ -462,6 +470,12 @@ impl Target {
             Self::H(t, _) => &t.info,
             Self::B(t) => &t.info,
             Self::X(t) => &t.info,
+        }
+    }
+    fn minimum_poll_ms(&self) -> u64 {
+        match self {
+            Self::H(target, _) => target.minimum_poll_interval().as_millis() as u64,
+            Self::B(_) | Self::X(_) => 0,
         }
     }
     fn same_endpoint(&self, prior: &Self) -> bool {
@@ -1053,8 +1067,10 @@ fn run(
         if interval_ms != new_interval {
             interval_ms = new_interval;
             let now = clock();
-            for slot in slots.values_mut() {
-                slot.set_interval(interval_ms, now);
+            for target in &devices {
+                if let Some(slot) = slots.get_mut(&target.data().id) {
+                    slot.set_interval(interval_ms, target.minimum_poll_ms(), now);
+                }
             }
             discovery_at = now;
         }
@@ -1337,10 +1353,16 @@ fn run(
                         slots.retain(|id, _| devices.iter().any(|t| t.data().id == *id));
                     } else {
                         slots.retain(|id, slot| {
-                            (slot.has_peripheral_sample()
-                                || (keep_pending_keyboard
-                                    && slot.row.device.kind == Kind::Keyboard))
-                                && devices.iter().any(|t| t.data().id == *id)
+                            devices
+                                .iter()
+                                .find(|t| t.data().id == *id)
+                                .is_some_and(|t| {
+                                    slot.has_peripheral_sample()
+                                    || (keep_pending_keyboard
+                                        && slot.row.device.kind == Kind::Keyboard)
+                                    // 含协议最小轮询间隔的设备即使首读未成功，也不因无关热插拔 SCAN 丢失 last_poll 节流边界。
+                                    || (t.minimum_poll_ms() > 0 && slot.last_poll.is_some())
+                                })
                         });
                         for slot in slots.values_mut() {
                             slot.due = clock();
@@ -1454,7 +1476,7 @@ fn run(
                 let slot = slots
                     .entry(id.clone())
                     .or_insert_with(|| Slot::new(t.data().clone(), clock()));
-                slot.set_interval(interval_ms, clock());
+                slot.set_interval(interval_ms, t.minimum_poll_ms(), clock());
                 let error = sample.reading.as_ref().err().cloned();
                 let probed_route = t.probed_route();
                 let association_replaced = generic_association_changed(mode, t.data(), &sample);
@@ -1462,7 +1484,7 @@ fn run(
                 update_candidates(&mut st, &devices, bt);
                 let outcome = (|| {
                     if let Some(error) = error {
-                        return Err(error);
+                        return Err(format!("Battery read failed: {error}"));
                     }
                     if !same_binding(&before, &st.prefs, j.kind, id) {
                         return Err("Device binding changed while reading".into());
@@ -1478,7 +1500,9 @@ fn run(
                         p.clear_probed_route(&slot.row.device);
                     }
                     p.remember_identity_with_route(&slot.row.device, probed_route);
-                    p.save(&Prefs::path()?)?;
+                    Prefs::path()
+                        .and_then(|path| p.save(&path))
+                        .map_err(|error| format!("Could not save device settings: {error}"))?;
                     st.prefs = p;
                     Ok(())
                 })();
@@ -1528,7 +1552,7 @@ fn run(
                             slots.retain(|_, s| s.row.device.kind != Kind::Keyboard);
                             let target = devices.iter().find(|t| t.data().id == endpoint).unwrap();
                             let mut slot = Slot::new(target.data().clone(), clock());
-                            slot.set_interval(interval_ms, clock());
+                            slot.set_interval(interval_ms, target.minimum_poll_ms(), clock());
                             slot.apply(Ok(sample), clock(), true);
                             slots.insert(endpoint, slot);
                             recovered_sample = prefs.keyboard_endpoint().map(str::to_owned);
@@ -1593,7 +1617,7 @@ fn run(
             let slot = slots
                 .entry(d.id.clone())
                 .or_insert_with(|| Slot::new(d.clone(), due_at));
-            slot.set_interval(interval_ms, due_at);
+            slot.set_interval(interval_ms, t.minimum_poll_ms(), due_at);
             if !force && slot.due > due_at {
                 continue;
             }
@@ -1872,6 +1896,9 @@ fn remember_slot_identities_with_routes(
             }
         }
     }
+    if let Some((receiver, wired)) = kiro_connection_pair(slots.values().map(|slot| &slot.row)) {
+        changed |= prefs.merge_endpoint_settings(&receiver.device.id, &wired.device.id);
+    }
     changed
 }
 
@@ -1925,8 +1952,46 @@ fn publish_rows(st: &mut State, slots: &HashMap<String, Slot>, bt: bool) {
     let current = st.prefs.clone();
     current.preserve_missing(&mut st.rows, bt);
     st.prune_unbound();
+    if !bt {
+        merge_kiro_connections(&mut st.rows);
+    }
     st.rows.sort_by(|a, b| a.device.id.cmp(&b.device.id));
 }
+
+fn kiro_connection_pair<'a>(
+    rows: impl Iterator<Item = &'a Row> + Clone,
+) -> Option<(&'a Row, &'a Row)> {
+    let mut receivers = rows
+        .clone()
+        .filter(|row| row.device.id.starts_with("hid:3554:fb5a:Mouse:"));
+    let mut wired = rows.filter(|row| row.device.id.starts_with("hid:3554:f511:Mouse:"));
+    let pair = (receivers.next()?, wired.next()?);
+    (receivers.next().is_none() && wired.next().is_none()).then_some(pair)
+}
+
+fn merge_kiro_connections(rows: &mut Vec<Row>) {
+    // Issue #52's wired / 1K receiver combination. Multiple candidates remain
+    // independent; no descriptor, model-name or charging-state admission gate.
+    let Some((receiver, wired)) = kiro_connection_pair(rows.iter()) else {
+        return;
+    };
+    let readable = |row: &Row| row.battery.is_some() && row.error.is_none();
+    let use_wired = readable(wired) || (!readable(receiver) && wired.sampled > receiver.sampled);
+    let mut logical = if use_wired {
+        wired.clone()
+    } else {
+        receiver.clone()
+    };
+    logical.device = receiver.device.clone();
+    if use_wired && let Some(identity) = logical.device.identity.as_mut() {
+        identity.connection = battery_protocol::ConnectionKind::Usb;
+    }
+    let receiver_id = receiver.device.id.clone();
+    let wired_id = wired.device.id.clone();
+    rows.retain(|row| row.device.id != receiver_id && row.device.id != wired_id);
+    rows.push(logical);
+}
+
 impl Service {
     pub fn start(p: Prefs, demo: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::start_with_signals(p, demo, Signals::default(), wake)
@@ -2163,7 +2228,19 @@ impl Service {
             _ => {
                 let mut s = self.state.lock().unwrap();
                 let mut p = s.prefs.clone();
-                if !p.change(&c, &s.candidates) {
+                let changed = if matches!(c, Command::ClearTaskbarDevices) {
+                    // 隐藏全部任务栏设备时同步覆盖 candidates 与当前 rows 中的全部已展示设备。
+                    let mut known = s.candidates.clone();
+                    for row in &s.rows {
+                        if !known.iter().any(|d| d.id == row.device.id) {
+                            known.push(row.device.clone());
+                        }
+                    }
+                    p.change(&c, &known)
+                } else {
+                    p.change(&c, &s.candidates)
+                };
+                if !changed {
                     return Err("invalid command or device".into());
                 }
                 if !self.demo {
@@ -3108,7 +3185,7 @@ mod tests {
             for seconds in POLL_INTERVALS {
                 let mut s = slot();
                 s.row.device.kind = kind;
-                s.set_interval(seconds * 1000, 0);
+                s.set_interval(seconds * 1000, 0, 0);
                 for i in 0..12 {
                     let now = i * seconds * 1000;
                     s.apply(Err("offline".into()), now, false);
@@ -3132,19 +3209,48 @@ mod tests {
     #[test]
     fn changing_interval_wakes_existing_slots_immediately() {
         let mut s = slot();
-        s.set_interval(300_000, 0);
+        s.set_interval(300_000, 0, 0);
         s.apply(Err("offline".into()), 0, false);
         assert_eq!(s.due, 300_000);
-        s.set_interval(5000, 1000);
+        s.set_interval(5000, 0, 1000);
         assert_eq!(s.due, 1000);
         s.apply(Err("offline".into()), 1000, false);
         assert_eq!(s.due, 6000);
-        s.set_interval(5000, 2000);
+        s.set_interval(5000, 0, 2000);
         assert_eq!(
             s.due, 6000,
             "unrelated preference updates must not trigger extra reads"
         );
     }
+    #[test]
+    fn native_poll_interval_survives_preference_changes_after_success_or_failure() {
+        for result in [
+            Ok(Reading::new(73, Charge::Unknown, Source::Sonix).unwrap()),
+            Err("AK820Pro battery query timed out".into()),
+        ] {
+            let mut s = slot();
+            s.set_interval(30_000, 15_000, 0);
+            assert_eq!(s.due, 0, "the first query must not be delayed");
+            s.apply(result, 10_000, false);
+            assert_eq!(s.due, 40_000);
+            for (configured, now) in [(5000, 11_000), (10_000, 12_000), (60_000, 13_000)] {
+                s.set_interval(configured, 15_000, now);
+                assert_eq!(
+                    s.due, 25_000,
+                    "settings must not bypass native query timing"
+                );
+            }
+            // Explicit refreshes remain possible before the automatic deadline.
+            s.apply(
+                Ok(Reading::new(72, Charge::Unknown, Source::Sonix).unwrap()),
+                14_000,
+                true,
+            );
+            assert_eq!(s.row.battery.unwrap().raw, 72);
+            assert_eq!(s.due, 74_000);
+        }
+    }
+
     #[test]
     fn missing_devices_are_retried_without_losing_healthy_peers() {
         let mut state = State::demo();
@@ -3963,6 +4069,281 @@ mod formal_review_tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+    use battery_protocol::{ConnectionKind, DeviceIdentity};
+
+    fn kiro_slot(id: &str, connection: ConnectionKind, percent: u8) -> Slot {
+        let wireless = connection == ConnectionKind::Rf24;
+        let mut slot = Slot::new(
+            Descriptor {
+                id: id.into(),
+                name: if wireless {
+                    "Red Square Kiro"
+                } else {
+                    "JM Mouse"
+                }
+                .into(),
+                kind: Kind::Mouse,
+                legacy_ids: vec![],
+                identity: Some(DeviceIdentity {
+                    model_key: wireless.then(|| "redsquare:3554:fb5a".into()),
+                    connection,
+                    ..Default::default()
+                }),
+                generic_name: None,
+            },
+            0,
+        );
+        slot.apply(
+            Ok(Reading::new(
+                percent,
+                Charge::Discharging,
+                if wireless {
+                    Source::Compx
+                } else {
+                    Source::AulaJm
+                },
+            )
+            .unwrap()),
+            1,
+            true,
+        );
+        slot
+    }
+
+    #[test]
+    fn kiro_known_connection_pair_merges_without_configuration() {
+        let receiver = "hid:3554:fb5a:Mouse:container:receiver";
+        let wired = "hid:3554:f511:Mouse:container:wired";
+        let slots = HashMap::from([
+            (
+                receiver.into(),
+                kiro_slot(receiver, ConnectionKind::Rf24, 95),
+            ),
+            (wired.into(), kiro_slot(wired, ConnectionKind::Usb, 94)),
+        ]);
+        let mut state = State::default();
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(
+            state.rows.len(),
+            1,
+            "the known Kiro connection pair must merge without user configuration"
+        );
+    }
+
+    #[test]
+    fn kiro_existing_wired_settings_are_not_lost_when_connections_merge() {
+        let receiver = "hid:3554:fb5a:Mouse:container:receiver";
+        let wired = "hid:3554:f511:Mouse:container:wired";
+        let slots = HashMap::from([
+            (
+                receiver.into(),
+                kiro_slot(receiver, ConnectionKind::Rf24, 95),
+            ),
+            (wired.into(), kiro_slot(wired, ConnectionKind::Usb, 94)),
+        ]);
+        let mut state = State::default();
+        state.prefs.aliases.insert(wired.into(), "Lotus".into());
+        assert!(remember_slot_identities(&mut state.prefs, &slots, &[], &[]));
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(state.row_name(&state.rows[0]), "Lotus");
+        assert_eq!(
+            crate::taskbar::Content::of(&state, false).items.len(),
+            1,
+            "merged card defaults to one visible taskbar item"
+        );
+        // 有线端曾取消勾选隐藏时，合并后继承隐藏；恢复勾选后再合并不会重新隐藏。
+        state.prefs.taskbar_hidden_devices.insert(wired.into());
+        assert!(remember_slot_identities(&mut state.prefs, &slots, &[], &[]));
+        assert_eq!(crate::taskbar::Content::of(&state, false).items.len(), 0);
+        state.prefs.taskbar_hidden_devices.remove(receiver);
+        assert!(!remember_slot_identities(
+            &mut state.prefs,
+            &slots,
+            &[],
+            &[]
+        ));
+        assert_eq!(crate::taskbar::Content::of(&state, false).items.len(), 1);
+    }
+
+    #[test]
+    fn kiro_cable_and_receiver_publish_one_card_and_switch_back_in_both_modes() {
+        let receiver_id = "hid:3554:fb5a:Mouse:container:receiver";
+        let wired_id = "hid:3554:f511:Mouse:container:wired";
+        for mode in [EngineMode::Normal, EngineMode::Compatible] {
+            let mut state = State {
+                prefs: Prefs {
+                    engine_mode: mode,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut slots = HashMap::from([
+                (
+                    receiver_id.into(),
+                    kiro_slot(receiver_id, ConnectionKind::Rf24, 95),
+                ),
+                (
+                    wired_id.into(),
+                    kiro_slot(wired_id, ConnectionKind::Usb, 94),
+                ),
+            ]);
+            publish_rows(&mut state, &slots, false);
+            assert_eq!(state.rows.len(), 1, "one Kiro must have one card");
+            let row = &state.rows[0];
+            assert_eq!(row.device.id, receiver_id);
+            assert_eq!(row.device.name, "Red Square Kiro");
+            assert_eq!(
+                row.device.identity.as_ref().unwrap().connection,
+                ConnectionKind::Usb
+            );
+            assert_eq!(row.battery.unwrap().raw, 94);
+            assert_eq!(
+                row.battery.unwrap().charge,
+                Charge::Discharging,
+                "transport must not depend on charging"
+            );
+            assert_eq!(slots.len(), 2, "polling endpoints remain separate");
+            slots.remove(wired_id);
+            publish_rows(&mut state, &slots, false);
+            assert_eq!(state.rows.len(), 1);
+            assert_eq!(state.rows[0].device.id, receiver_id);
+            assert_eq!(
+                state.rows[0].device.identity.as_ref().unwrap().connection,
+                ConnectionKind::Rf24
+            );
+            assert_eq!(state.rows[0].battery.unwrap().raw, 95);
+            slots.remove(receiver_id);
+            slots.insert(
+                wired_id.into(),
+                kiro_slot(wired_id, ConnectionKind::Usb, 93),
+            );
+            publish_rows(&mut state, &slots, false);
+            assert_eq!(
+                state.rows.len(),
+                1,
+                "the shared wired endpoint remains independently readable"
+            );
+            assert_eq!(state.rows[0].device.id, wired_id);
+            assert_eq!(state.rows[0].device.name, "JM Mouse");
+            assert_eq!(state.rows[0].battery.unwrap().raw, 93);
+        }
+    }
+
+    #[test]
+    fn kiro_uses_a_healthy_transport_and_keeps_offline_sample_state_intact() {
+        let receiver_id = "hid:3554:fb5a:Mouse:container:receiver";
+        let wired_id = "hid:3554:f511:Mouse:container:wired";
+        let receiver = kiro_slot(receiver_id, ConnectionKind::Rf24, 95);
+        let mut cable = kiro_slot(wired_id, ConnectionKind::Usb, 0);
+        cable.row.battery.as_mut().unwrap().charge = Charge::Unknown;
+        cable.row.sampled = 20;
+        let mut state = State::default();
+        let mut slots = HashMap::from([(receiver_id.into(), receiver), (wired_id.into(), cable)]);
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(state.selected().unwrap().battery.unwrap().raw, 0);
+        assert_eq!(state.rows[0].sampled, 20);
+        slots
+            .get_mut(wired_id)
+            .unwrap()
+            .apply(Err("cable unavailable".into()), 30, false);
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.selected().unwrap().battery.unwrap().raw, 95);
+        assert_eq!(
+            state.rows[0].device.identity.as_ref().unwrap().connection,
+            ConnectionKind::Rf24
+        );
+        let receiver = slots.get_mut(receiver_id).unwrap();
+        receiver.row.sampled = 10;
+        receiver.apply(Err("receiver unavailable".into()), 30, false);
+        publish_rows(&mut state, &slots, false);
+        assert!(state.selected().is_none());
+        assert_eq!(state.rows[0].battery.unwrap().raw, 0);
+        assert!(state.rows[0].held);
+        assert_eq!(state.rows[0].sampled, 20);
+        assert_eq!(state.rows[0].error.as_deref(), Some("cable unavailable"));
+        assert_eq!(
+            state.rows[0].device.identity.as_ref().unwrap().connection,
+            ConnectionKind::Usb
+        );
+    }
+
+    #[test]
+    fn kiro_does_not_merge_multiple_candidates_or_relabel_a_standalone_shared_wired_mouse() {
+        let receiver = kiro_slot(
+            "hid:3554:fb5a:Mouse:container:receiver",
+            ConnectionKind::Rf24,
+            95,
+        )
+        .row;
+        let cable = kiro_slot(
+            "hid:3554:f511:Mouse:container:wired",
+            ConnectionKind::Usb,
+            95,
+        )
+        .row;
+        let mut receiver2 = receiver.clone();
+        receiver2.device.id.push('2');
+        let mut cable2 = cable.clone();
+        cable2.device.id.push('2');
+        let mut other_pid = cable.clone();
+        other_pid.device.id = "hid:3554:fb36:Mouse:container:other".into();
+        for mut rows in [
+            vec![receiver.clone()],
+            vec![cable.clone()],
+            vec![receiver.clone(), receiver2, cable.clone()],
+            vec![receiver.clone(), cable.clone(), cable2],
+            vec![receiver, other_pid],
+        ] {
+            let original = rows.clone();
+            merge_kiro_connections(&mut rows);
+            assert_eq!(rows, original);
+        }
+    }
+
+    #[test]
+    fn kiro_card_identity_customization_and_all_publication_consumers_follow_the_active_sample() {
+        let receiver_id = "hid:3554:fb5a:Mouse:container:receiver";
+        let wired_id = "hid:3554:f511:Mouse:container:wired";
+        let mut state = State::default();
+        state
+            .prefs
+            .aliases
+            .insert(receiver_id.into(), "My Kiro".into());
+        let slots = HashMap::from([
+            (
+                receiver_id.into(),
+                kiro_slot(receiver_id, ConnectionKind::Rf24, 95),
+            ),
+            (
+                wired_id.into(),
+                kiro_slot(wired_id, ConnectionKind::Usb, 94),
+            ),
+        ]);
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(state.row_name(&state.rows[0]), "My Kiro");
+        assert_eq!(state.selected().unwrap().battery.unwrap().raw, 94);
+        let taskbar = crate::taskbar::Content::of(&state, false);
+        assert_eq!(taskbar.items.len(), 1);
+        assert_eq!(taskbar.items[0].percent, Some(94));
+        assert_eq!(taskbar.items[0].name, "My Kiro");
+        let before = state.clone();
+        publish_rows(&mut state, &HashMap::new(), true);
+        assert_eq!(
+            state.rows, before.rows,
+            "Bluetooth publication must not undo the HID merge"
+        );
+        assert_eq!(
+            crate::tooltip::Content::of(&state),
+            crate::tooltip::Content::of(&before)
+        );
+        publish_rows(&mut state, &slots, false);
+        assert_eq!(
+            state.rows, before.rows,
+            "repeated HID publication must be stable"
+        );
+    }
+
     #[test]
     fn recovered_physical_slot_publishes_once_under_the_stable_logical_key() {
         let mut state = State::demo();
@@ -4007,6 +4388,7 @@ mod publication_tests {
                 fail: 0,
                 due: 60000,
                 interval_ms: 30_000,
+                last_poll: Some(30_000),
                 rebaseline: false,
             },
         );

@@ -3,6 +3,7 @@
 // See LICENSE in the repository root for the full terms.
 
 use crate::{model::Notice, update::Failure};
+use battery_protocol::Kind;
 use battery_protocol::hid::DiscoveryWarning;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,22 @@ pub fn notice(locale: Locale, notice: &Notice) -> String {
         Notice::OperationFailed => "toast.op_failed",
     };
     label(locale, key).into()
+}
+
+pub fn device_request_failure(locale: Locale, kind: Kind, binding: bool, error: &str) -> String {
+    let key = if binding {
+        "device.add_failed"
+    } else if kind == Kind::Keyboard {
+        "toast.hid_scan_failed"
+    } else {
+        "toast.bluetooth_scan_failed"
+    };
+    let head = label(locale, key);
+    if error.trim().is_empty() {
+        head.into()
+    } else {
+        format!("{head}\n{error}")
+    }
 }
 
 fn discovery_warning(locale: Locale, warning: DiscoveryWarning) -> String {
@@ -194,7 +211,7 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "display.channel.mouse" => ("鼠标通道", "Mouse channel", "Канал мыши"),
         "display.channel.keyboard" => ("键盘通道", "Keyboard channel", "Канал клавиатуры"),
         "device.bound" => ("已添加", "Added", "Добавлено"),
-        "device.ready" => ("就绪", "Ready", "Готово"),
+        "device.ready" => ("已发现", "Detected", "Обнаружено"),
         "device.paired" => ("已配对", "Paired", "Сопряжено"),
         "action.close" => ("收起", "Close", "Закрыть"),
         "toast.probe_diagnostics_copied" => (
@@ -273,6 +290,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Требуется режим совместимости с поиском",
         ),
         "device.online" => ("正常", "Online", "В сети"),
+        "device.connection.usb" => ("USB 有线", "USB wired", "USB-провод"),
+        "device.connection.rf24" => ("2.4 GHz 无线", "2.4 GHz wireless", "Радиоканал 2,4 ГГц"),
+        "device.connection.bluetooth" => ("蓝牙", "Bluetooth", "Bluetooth"),
         "device.charging" => ("⚡ 充电中", "⚡ Charging", "⚡ Заряжается"),
         "device.wait_update" => ("等待更新", "Waiting for update", "Ожидание обновления"),
         "device.updated_at" => ("更新于 {time}", "Updated at {time}", "Обновлено в {time}"),
@@ -349,14 +369,14 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Полупрозрачная подложка для прозрачной панели задач",
         ),
         "toast.taskbar_pinned" => (
-            "已固定到任务栏显示",
-            "Pinned to taskbar",
-            "Закреплено на панели задач",
+            "已在任务栏显示",
+            "Shown on taskbar",
+            "Показано на панели задач",
         ),
         "toast.taskbar_unpinned" => (
-            "已取消任务栏显示",
-            "Unpinned from taskbar",
-            "Откреплено от панели задач",
+            "已从任务栏隐藏",
+            "Hidden from taskbar",
+            "Скрыто с панели задач",
         ),
         "taskbar.menu.open" => ("打开设备面板", "Open Panel", "Открыть панель"),
         "taskbar.menu.position" => ("小组件显示位置", "Widget Position", "Позиция виджета"),
@@ -367,9 +387,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Подложка текста на панели",
         ),
         "taskbar.menu.clear" => (
-            "清空任务栏固定",
-            "Clear Pinned Devices",
-            "Очистить закреплённые устройства",
+            "隐藏全部任务栏设备",
+            "Hide All from Taskbar",
+            "Скрыть все с панели задач",
         ),
         "settings.low_battery.title" => (
             "低电量提醒",
@@ -609,9 +629,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Операция не удалась. Повторите попытку.",
         ),
         "device.add_failed" => (
-            "无法添加设备，请检查连接；若设备处于休眠状态，请先唤醒后重试。",
-            "Could not add the device. Check its connection, wake it if asleep, and try again.",
-            "Не удалось добавить устройство. Проверьте подключение, разбудите его, если оно спит, и повторите.",
+            "未能添加设备。",
+            "Could not add the device.",
+            "Не удалось добавить устройство.",
         ),
         "warning.logi_long_endpoint" => (
             "HID++ {pid}：无法确定唯一的长报文端点",
@@ -889,6 +909,7 @@ mod tests {
                         "brand.logitech"
                             | "brand.razer"
                             | "device.bluetooth_short"
+                            | "device.connection.bluetooth"
                             | "action.add_bluetooth"
                     ) || label(Locale::Ru, key)
                         .chars()
@@ -969,5 +990,28 @@ mod tests {
             update_failure(Locale::Zh, Failure::Download),
             "下载更新失败"
         );
+    }
+
+    #[test]
+    fn device_request_errors_keep_the_cause_without_guessing_sleep() {
+        for locale in [Locale::Zh, Locale::En, Locale::Ru] {
+            for kind in [Kind::Keyboard, Kind::Bluetooth] {
+                for binding in [false, true] {
+                    for error in [
+                        "Battery read failed: AK820Pro battery query timed out",
+                        "Battery read failed: AK820Pro battery value is unavailable",
+                        "Could not save device settings: Access is denied",
+                        "Device is no longer available",
+                    ] {
+                        let text = device_request_failure(locale, kind, binding, error);
+                        assert!(text.contains(error), "cause lost: {text}");
+                        for guess in ["休眠", "唤醒", "asleep", "wake", "разбудите", "спит"]
+                        {
+                            assert!(!text.contains(guess), "unverified sleep hint: {text}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

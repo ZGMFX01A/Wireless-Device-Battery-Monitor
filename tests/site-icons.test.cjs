@@ -32,13 +32,83 @@ test('static icons reference local symbols and retain inherited colors', () => {
 });
 
 test('dynamic taskbar, picker and device icons use the same local symbols', () => {
-  const helper = main.match(/function icon\(name\)\s*\{[^\n]+\}/)[0];
+  const start = main.indexOf('function icon(name)');
+  assert.ok(start >= 0, 'icon(name) helper not found');
+  const open = main.indexOf('{', start);
+  assert.ok(open > start, 'icon(name) body not found');
+  let depth = 0;
+  let end = -1;
+  let quote = null;
+  for (let i = open; i < main.length; i += 1) {
+    const ch = main[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '`' || ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  assert.ok(end > open, 'unterminated icon(name) helper');
+  const helper = main.slice(start, end + 1);
   const context = vm.createContext({});
   vm.runInContext(helper, context);
-  for (const name of ['mouse', 'keyboard', 'headset', 'bluetooth', 'gamepad', 'receiver24g', 'pin']) {
+  const devicesCtx = vm.createContext({});
+  vm.runInContext(
+    fs.readFileSync(path.join(site, 'js', 'devices.js'), 'utf8') + '\nthis.DEVICES = DEVICES;',
+    devicesCtx,
+  );
+  const names = new Set(['mouse', 'keyboard', 'headset', 'bluetooth', 'gamepad', 'receiver24g', 'pin']);
+  for (const entry of devicesCtx.DEVICES) {
+    names.add(entry.categories[0]);
+  }
+  for (const name of names) {
     const markup = context.icon(name);
     assert.match(markup, /^<svg\b/);
     assert.ok(markup.includes('href="#icon-' + name + '"'));
-    assert.ok(symbols.has('icon-' + name));
+    assert.ok(symbols.has('icon-' + name), `missing symbol icon-${name}`);
+  }
+});
+
+test('i18n keys match across zh/en/ru and local relative assets exist with exact casing', () => {
+  const i18nCtx = vm.createContext({});
+  vm.runInContext(
+    fs.readFileSync(path.join(site, 'js', 'i18n.js'), 'utf8') +
+      '\nthis.ZH = ZH; this.TRANSLATIONS = TRANSLATIONS;',
+    i18nCtx,
+  );
+  const zhKeys = Object.keys(i18nCtx.ZH).sort();
+  const trKeys = Object.keys(i18nCtx.TRANSLATIONS).sort();
+  assert.deepEqual(trKeys, zhKeys);
+  for (const key of zhKeys) {
+    const pair = i18nCtx.TRANSLATIONS[key];
+    assert.equal(pair.length, 2, key);
+    assert.ok(i18nCtx.ZH[key] && pair[0] && pair[1], key);
+  }
+  // 校验 HTML 中所有相对路径本地资源（Linux GitHub Pages 区分大小写）。
+  for (const [, rel] of html.matchAll(/\b(?:src|href)="(assets\/[^"]+|css\/[^"]+|js\/[^"]+)"/g)) {
+    const parts = rel.split('/');
+    let cur = site;
+    for (const part of parts) {
+      const entries = fs.readdirSync(cur);
+      assert.ok(entries.includes(part), `missing or case-mismatched asset: ${rel}`);
+      cur = path.join(cur, part);
+    }
+  }
+  // 禁止外链遗漏 noreferrer。
+  for (const [tag] of html.matchAll(/<a\b[^>]*target="_blank"[^>]*>/g)) {
+    assert.match(tag, /\brel="[^"]*\bnoopener\b[^"]*\bnoreferrer\b[^"]*"/);
   }
 });

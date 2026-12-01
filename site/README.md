@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 ZGMFX01A -->
 <!-- SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor -->
+<!-- See LICENSE in the repository root for the full terms. -->
 
 # 产品主页
 

@@ -196,9 +196,12 @@ pub struct Prefs {
     pub device_appearances: BTreeMap<String, DeviceAppearance>,
     pub bound_names: BTreeMap<String, String>,
     pub bound_identity: BTreeMap<String, CachedDeviceIdentity>,
-    /// 固定到任务栏显示的设备 ID 列表（按固定顺序保存）。
-    #[serde(default)]
+    /// 旧版固定到任务栏的设备 ID 列表（仅保留反序列化兼容；新版默认全显并通过 `taskbar_hidden_devices` 取消勾选）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taskbar_devices: Vec<String>,
+    /// 用户主动取消任务栏显示的设备 ID 集合（默认所有已绑定在线设备均显示在任务栏）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub taskbar_hidden_devices: BTreeSet<String>,
     /// 任务栏多设备小组件的停靠位置。
     #[serde(default)]
     pub taskbar_position: TaskbarPosition,
@@ -243,6 +246,7 @@ impl Default for Prefs {
             bound_names: Default::default(),
             bound_identity: Default::default(),
             taskbar_devices: Vec::new(),
+            taskbar_hidden_devices: Default::default(),
             taskbar_position: Default::default(),
             taskbar_layout: Default::default(),
             taskbar_backdrop: false,
@@ -266,11 +270,12 @@ impl Prefs {
             .map(clamp_settings_window_size)
             .unwrap_or(DEFAULT_SETTINGS_WINDOW_SIZE)
     }
-    /// 判断指定设备是否已固定显示到任务栏。
+    /// 判断指定设备是否显示在任务栏（默认全显示，仅排除用户主动取消勾选的设备）。
     pub fn taskbar_pinned(&self, id: &str) -> bool {
-        self.taskbar_devices.iter().any(|item| item == id)
+        !self.taskbar_hidden_devices.contains(id)
     }
-    fn unpin_taskbar_device(&mut self, id: &str) {
+    fn clear_taskbar_device(&mut self, id: &str) {
+        self.taskbar_hidden_devices.remove(id);
         self.taskbar_devices.retain(|item| item != id);
     }
     pub fn keyboard_endpoint(&self) -> Option<&str> {
@@ -552,6 +557,47 @@ impl Prefs {
             })
             .ok_or("APPDATA unavailable".into())
     }
+    /// Keep the existing display preferences when two connection entries become one card.
+    pub fn merge_endpoint_settings(&mut self, primary: &str, other: &str) -> bool {
+        let mut changed = false;
+        // 迁移并消耗旧端点键，避免用户在合并后的卡片清除别名/外观后被下轮轮询重新写回。
+        if let Some(alias) = self.aliases.remove(other) {
+            self.aliases.entry(primary.into()).or_insert(alias);
+            changed = true;
+        }
+        if let Some(appearance) = self.device_appearances.remove(other) {
+            self.device_appearances
+                .entry(primary.into())
+                .or_insert(appearance);
+            changed = true;
+        }
+        // 若用户在单连接模式下曾取消勾选旧端点，合并后由主端点继承并消耗旧键（避免恢复勾选后复活）。
+        if self.taskbar_hidden_devices.remove(other) {
+            self.taskbar_hidden_devices.insert(primary.into());
+            changed = true;
+        }
+        let mut primary_pinned = false;
+        let pins: Vec<_> = self
+            .taskbar_devices
+            .iter()
+            .filter_map(|id| {
+                let id = if id == other { primary } else { id.as_str() };
+                if id == primary {
+                    if primary_pinned {
+                        return None;
+                    }
+                    primary_pinned = true;
+                }
+                Some(id.to_owned())
+            })
+            .collect();
+        if pins != self.taskbar_devices {
+            self.taskbar_devices = pins;
+            changed = true;
+        }
+        changed
+    }
+
     pub fn resolve(&mut self, list: &[Descriptor]) -> bool {
         // Carry forward 0.1.2 HID references only when exactly one current candidate
         // owns that old key. A model name is not physical identity.
@@ -569,6 +615,9 @@ impl Prefs {
             self.bound_names.entry(d.id.clone()).or_insert(previous);
             if let Some(snapshot) = self.bound_identity.remove(&old) {
                 self.bound_identity.entry(d.id.clone()).or_insert(snapshot);
+            }
+            if self.taskbar_hidden_devices.remove(&old) {
+                self.taskbar_hidden_devices.insert(d.id.clone());
             }
             for item in &mut self.taskbar_devices {
                 if *item == old {
@@ -601,6 +650,21 @@ impl Prefs {
                 remapped = true;
             }
         }
+        let mut next_hidden = BTreeSet::new();
+        for old in std::mem::take(&mut self.taskbar_hidden_devices) {
+            let resolved = if old.starts_with("hid:")
+                && !(self.keyboard_connection.is_some() && self.keyboard.as_ref() == Some(&old))
+                && let Some(d) = exact(list, std::slice::from_ref(&old), None)
+                && d.id != old
+            {
+                remapped = true;
+                d.id.clone()
+            } else {
+                old
+            };
+            next_hidden.insert(resolved);
+        }
+        self.taskbar_hidden_devices = next_hidden;
         let mut seen = BTreeSet::new();
         let mut next_taskbar = Vec::with_capacity(self.taskbar_devices.len());
         for old in std::mem::take(&mut self.taskbar_devices) {
@@ -718,6 +782,47 @@ fn cached_keyboard_identity_tracks_the_logical_binding_and_survives_offline_rest
     assert!(row.battery.is_none());
     assert!(prefs.change(&Command::Unbind("logical".into()), &[]));
     assert!(prefs.bound_identity.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn endpoint_display_settings_merge_is_idempotent_and_preserves_existing_values() {
+    let mut prefs = Prefs::default();
+    prefs.aliases.insert("wired".into(), "Lotus".into());
+    let appearance = DeviceAppearance {
+        icon: None,
+        color: Some(0x123456),
+    };
+    prefs
+        .device_appearances
+        .insert("wired".into(), appearance.clone());
+    prefs.taskbar_devices = vec!["other".into(), "wired".into(), "receiver".into()];
+    prefs.taskbar_hidden_devices.insert("wired".into());
+    assert!(prefs.merge_endpoint_settings("receiver", "wired"));
+    assert_eq!(prefs.aliases.get("receiver").unwrap(), "Lotus");
+    assert!(!prefs.aliases.contains_key("wired"));
+    assert_eq!(prefs.device_appearances.get("receiver"), Some(&appearance));
+    assert!(!prefs.device_appearances.contains_key("wired"));
+    assert_eq!(prefs.taskbar_devices, ["other", "receiver"]);
+    assert!(!prefs.taskbar_pinned("receiver"));
+    assert!(!prefs.taskbar_hidden_devices.contains("wired"));
+    assert!(!prefs.merge_endpoint_settings("receiver", "wired"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences-v2.json");
+    prefs.save(&path).unwrap();
+    let mut loaded = Prefs::load(&path).unwrap();
+    assert_eq!(loaded, prefs);
+    // 清空合并后的别名、外观或恢复勾选显示后，再次合并不得从旧键复活。
+    loaded.aliases.remove("receiver");
+    loaded.device_appearances.remove("receiver");
+    loaded.taskbar_hidden_devices.remove("receiver");
+    assert!(!loaded.merge_endpoint_settings("receiver", "wired"));
+    assert!(!loaded.aliases.contains_key("receiver"));
+    assert!(!loaded.device_appearances.contains_key("receiver"));
+    assert!(loaded.taskbar_pinned("receiver"));
+    loaded.aliases.insert("receiver".into(), "Desk Kiro".into());
+    assert!(!loaded.merge_endpoint_settings("receiver", "wired"));
+    assert_eq!(loaded.aliases.get("receiver").unwrap(), "Desk Kiro");
 }
 
 #[cfg(test)]
@@ -1234,7 +1339,7 @@ impl Prefs {
                         {
                             self.bound_identity.remove(&old);
                             self.device_appearances.remove(&old);
-                            self.unpin_taskbar_device(&old);
+                            self.clear_taskbar_device(&old);
                         }
                         self.keyboard_connection = None;
                     }
@@ -1251,18 +1356,29 @@ impl Prefs {
                 self.bound_names.remove(id);
                 self.bound_identity.remove(id);
                 self.device_appearances.remove(id);
-                self.unpin_taskbar_device(id);
+                self.clear_taskbar_device(id);
             }
             Command::ToggleTaskbarDevice(id) => {
-                if self.taskbar_pinned(id) {
-                    self.unpin_taskbar_device(id);
-                } else if self.known_device_id(id, list) {
-                    self.taskbar_devices.push(id.clone());
-                } else {
-                    return false;
+                // 默认全部设备在任务栏显示；点击已显示设备将其加入隐藏集合，再次点击移出隐藏集合恢复显示。
+                if !self.taskbar_hidden_devices.remove(id) {
+                    if self.known_device_id(id, list) {
+                        self.taskbar_hidden_devices.insert(id.clone());
+                    } else {
+                        return false;
+                    }
                 }
             }
-            Command::ClearTaskbarDevices => self.taskbar_devices.clear(),
+            Command::ClearTaskbarDevices => {
+                self.taskbar_devices.clear();
+                for d in list {
+                    if self.bound(d) {
+                        self.taskbar_hidden_devices.insert(d.id.clone());
+                    }
+                }
+                for id in self.bound_names.keys() {
+                    self.taskbar_hidden_devices.insert(id.clone());
+                }
+            }
             Command::SetTaskbarPosition(v) => self.taskbar_position = v.clone(),
             Command::SetTaskbarLayout(v) => self.taskbar_layout = v.clone(),
             Command::SetTaskbarBackdrop(v) => self.taskbar_backdrop = *v,
@@ -1976,7 +2092,8 @@ mod formal_review_tests {
     #[test]
     fn taskbar_preferences_default_toggle_unbind_resolve_and_round_trip() {
         let legacy: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
-        assert!(legacy.taskbar_devices.is_empty());
+        assert!(legacy.taskbar_hidden_devices.is_empty());
+        assert!(legacy.taskbar_pinned("any-device"));
         assert_eq!(legacy.taskbar_position, TaskbarPosition::TrayLeft);
         assert_eq!(legacy.taskbar_layout, TaskbarLayout::Stacked);
         assert!(!legacy.taskbar_backdrop);
@@ -1985,10 +2102,14 @@ mod formal_review_tests {
         let mouse_id = demo.rows[0].device.id.clone();
         let kb_id = demo.rows[1].device.id.clone();
         let mut prefs = demo.prefs.clone();
+        // 默认全部设备在任务栏显示，未知设备不能被写入隐藏集合。
+        assert!(prefs.taskbar_pinned(&mouse_id));
+        assert!(prefs.taskbar_pinned(&kb_id));
         assert!(!prefs.change(
             &Command::ToggleTaskbarDevice("missing".into()),
             &demo.candidates
         ));
+        // 首次点击取消勾选，加入隐藏集合；再次点击恢复显示。
         assert!(prefs.change(
             &Command::ToggleTaskbarDevice(mouse_id.clone()),
             &demo.candidates
@@ -1997,18 +2118,20 @@ mod formal_review_tests {
             &Command::ToggleTaskbarDevice(kb_id.clone()),
             &demo.candidates
         ));
-        assert_eq!(prefs.taskbar_devices, vec![mouse_id.clone(), kb_id.clone()]);
-        assert!(prefs.taskbar_pinned(&mouse_id));
+        assert!(!prefs.taskbar_pinned(&mouse_id));
+        assert!(!prefs.taskbar_pinned(&kb_id));
+        // 解绑设备时清理其隐藏记录，避免后续重绑仍被隐藏。
         assert!(prefs.change(&Command::Unbind(kb_id.clone()), &demo.candidates));
-        assert_eq!(prefs.taskbar_devices, vec![mouse_id.clone()]);
+        assert!(prefs.taskbar_pinned(&kb_id));
         assert!(prefs.change(
             &Command::ToggleTaskbarDevice(mouse_id.clone()),
             &demo.candidates
         ));
-        assert!(prefs.taskbar_devices.is_empty());
+        assert!(prefs.taskbar_pinned(&mouse_id));
+        assert!(prefs.taskbar_hidden_devices.is_empty());
 
         let old_id = "hid:old".to_owned();
-        prefs.taskbar_devices = vec![old_id.clone(), "hid:new".to_owned()];
+        prefs.taskbar_hidden_devices.insert(old_id.clone());
         let resolved_desc = Descriptor {
             id: "hid:new".into(),
             name: "Mouse".into(),
@@ -2018,7 +2141,8 @@ mod formal_review_tests {
             generic_name: None,
         };
         assert!(prefs.resolve(&[resolved_desc]));
-        assert_eq!(prefs.taskbar_devices, vec!["hid:new".to_owned()]);
+        assert!(!prefs.taskbar_pinned("hid:new"));
+        assert_eq!(prefs.taskbar_hidden_devices.len(), 1);
 
         assert!(prefs.change(
             &Command::SetTaskbarPosition(TaskbarPosition::TaskbarLeft),
@@ -2031,8 +2155,8 @@ mod formal_review_tests {
         prefs.save(&path).unwrap();
         let loaded = Prefs::load(&path).unwrap();
         assert_eq!(loaded, prefs);
-        assert!(prefs.change(&Command::ClearTaskbarDevices, &[]));
-        assert!(prefs.taskbar_devices.is_empty());
+        assert!(prefs.change(&Command::ClearTaskbarDevices, &demo.candidates));
+        assert!(!prefs.taskbar_pinned(&mouse_id));
     }
 
     #[test]

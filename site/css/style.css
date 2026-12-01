@@ -340,9 +340,6 @@ button svg {
 .seg-item:hover {
   color:var(--text);
 }
-.seg-thumb {
-  display:none;
-}
 .stage-tabs {
   display:flex;
   width:max-content;
