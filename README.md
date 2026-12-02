@@ -21,6 +21,8 @@
 
 **简体中文** | [English](README.en.md) | [Русский](README.ru.md)
 
+[macOS 本地适配与构建](macos/README.md)
+
 <br/>
 
 [**⬇ 下载 Windows 版**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [产品主页](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [查看更新](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [反馈问题](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)

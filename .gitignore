@@ -1,4 +1,5 @@
 /target/
+/.build/
 AGENTS.md
 /out/
 docs/
