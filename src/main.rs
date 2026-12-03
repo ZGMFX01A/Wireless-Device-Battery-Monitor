@@ -9,6 +9,8 @@ mod host;
 #[cfg(windows)]
 mod icon;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod menubar;
 mod model;
 mod service;
 mod startup;

@@ -7,13 +7,20 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{enabled, set};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::enabled;
+#[cfg(target_os = "macos")]
+pub use macos::set;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 #[allow(dead_code)]
 pub fn enabled() -> Result<bool, String> {
     Ok(false)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn set(_on: bool) -> Result<(), String> {
     Err("Launch at login is not yet implemented on this platform".into())
 }

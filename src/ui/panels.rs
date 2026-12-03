@@ -6,6 +6,10 @@
 use super::{skin::*, *};
 use crate::model::PROBED_COMPATIBLE_ONLY_ERROR;
 use battery_protocol::{Source, codec::KYSONA_SLOT_UNPAIRED};
+#[cfg(target_os = "macos")]
+const INPUT_MONITORING_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+
 fn time_text(sec: u64) -> Option<String> {
     if sec == 0 {
         return None;
@@ -276,7 +280,13 @@ impl Panel {
             }))
     }
     fn devices(&self, k: Skin, cx: &mut Context<Self>) -> Div {
-        let mut list = col().w_full().gap(px(12.)).child(
+        let list = col().w_full().gap(px(12.));
+        #[cfg(target_os = "macos")]
+        let list = list.when(
+            self.input_monitoring_denied && !self.permission_banner_dismissed,
+            |list| list.child(self.input_monitoring_banner(k, cx)),
+        );
+        let mut list = list.child(
             row()
                 .id("device-actions")
                 .flex_wrap()
@@ -332,6 +342,59 @@ impl Panel {
         }
         list
     }
+    #[cfg(target_os = "macos")]
+    fn input_monitoring_banner(&self, k: Skin, cx: &mut Context<Self>) -> Div {
+        row()
+            .items_start()
+            .gap(px(8.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(k.card_edge())
+            .bg(k.card_surface(false))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(5.))
+                    .child(
+                        txt(self.t("permission.input_monitoring.title"), 13., k.text())
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(txt(
+                        self.t("permission.input_monitoring.body"),
+                        12.,
+                        k.sub(),
+                    ))
+                    .child(
+                        action("input-monitoring-settings")
+                            .rounded(px(6.))
+                            .px(px(8.))
+                            .h(px(26.))
+                            .bg(rgb(GREEN))
+                            .child(txt(
+                                self.t("permission.input_monitoring.action"),
+                                12.,
+                                gpui::white(),
+                            ))
+                            .on_click(|_, _, cx| cx.open_url(INPUT_MONITORING_SETTINGS_URL)),
+                    ),
+            )
+            .child(
+                action("dismiss-input-monitoring")
+                    .flex_none()
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .hover(move |d| d.bg(k.control()))
+                    .child(icon("close", 12., k.sub()))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.permission_banner_dismissed = true;
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn card(&self, r: &Row, k: Skin, cx: &mut Context<Self>) -> Stateful<Div> {
         let d = &r.device;
         let kiro = d.id.starts_with("hid:3554:fb5a:Mouse:");

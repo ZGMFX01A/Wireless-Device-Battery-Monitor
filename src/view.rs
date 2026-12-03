@@ -7,7 +7,7 @@ use crate::model::Style;
 use crate::model::*;
 use battery_protocol::{Charge, EngineMode, Kind};
 use gpui::{MouseButton as Button, prelude::*, *};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io::{BufRead, Write};
 #[cfg(windows)]
@@ -413,13 +413,47 @@ fn place(
     Some([bw, bh])
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn anchored_frame(anchor: [f64; 4], visible: [f64; 4], preferred: [f64; 2]) -> [f64; 4] {
+    let safe = [
+        visible[0] + 6.0,
+        visible[1] + 6.0,
+        (visible[2] - 12.0).max(0.0),
+        (visible[3] - 12.0).max(0.0),
+    ];
+    let width = preferred[0].min(safe[2]);
+    let top = (anchor[1] - 5.0).min(safe[1] + safe[3]);
+    let height = preferred[1].min((top - safe[1]).max(0.0));
+    let x =
+        (anchor[0] + anchor[2] - width).clamp(safe[0], (safe[0] + safe[2] - width).max(safe[0]));
+    [x, top - height, width, height]
+}
+
+#[cfg(target_os = "macos")]
+fn ns_window(w: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    let handle = HasWindowHandle::window_handle(w).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // GPUI provides a live NSView for the lifetime of the borrowed window handle.
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    view.window()
+}
+
+#[cfg(target_os = "macos")]
+fn hide_native_window(w: &mut Window) {
+    if let Some(window) = ns_window(w) {
+        window.orderOut(None);
+    }
+}
+
 #[cfg(windows)]
 fn hide_native_window(w: &mut Window) {
     unsafe {
         ShowWindow(hwnd(w), SW_HIDE);
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn hide_native_window(_w: &mut Window) {}
 
 #[cfg(windows)]
@@ -545,12 +579,22 @@ pub fn english(p: &Prefs) -> bool {
     locale(p) != strings::Locale::Zh
 }
 
+#[cfg(target_os = "macos")]
+fn input_monitoring_denied() -> bool {
+    battery_protocol::hid::input_monitoring_granted() == Some(false)
+}
+
 struct Panel {
     state: State,
     mode: Mode,
     generation: u64,
     visible: bool,
     managed: bool,
+    cmd_tx: Option<std::sync::mpsc::Sender<Command>>,
+    #[cfg(target_os = "macos")]
+    input_monitoring_denied: bool,
+    #[cfg(target_os = "macos")]
+    permission_banner_dismissed: bool,
     has_focus: bool,
     dark_auto: bool,
     last_material: Option<bool>,
@@ -582,6 +626,97 @@ struct Panel {
     _bounds_sub: Option<Subscription>,
 }
 impl Panel {
+    fn new(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        initial: Mode,
+        state: State,
+        managed: bool,
+        cmd_tx: Option<std::sync::mpsc::Sender<Command>>,
+    ) -> Self {
+        let dark_auto = dark_from_window(w);
+        sync_window_style(w, initial == Mode::Settings);
+        material::apply(w, dark_auto);
+        w.set_window_title(&format!(
+            "{} · GPUI",
+            strings::label(locale(&Prefs::default()), "app.header_title")
+        ));
+        let sub = cx.observe_window_activation(w, |s: &mut Panel, w, cx| {
+            if w.is_window_active() {
+                s.has_focus = true;
+                #[cfg(target_os = "macos")]
+                if s.managed {
+                    let denied = input_monitoring_denied();
+                    if denied != s.input_monitoring_denied {
+                        s.input_monitoring_denied = denied;
+                        cx.notify();
+                    }
+                }
+                let before = s.skin().dark;
+                s.dark_auto = dark_from_window(w);
+                if s.skin().dark != before {
+                    material::apply(w, s.skin().dark);
+                    cx.notify();
+                }
+            } else if s.managed
+                && s.has_focus
+                && s.mode == Mode::Flyout
+                && (s.cmd_tx.is_none() || s.visible)
+            {
+                s.hide(w, cx)
+            }
+        });
+        let bounds_sub = cx.observe_window_bounds(w, |s: &mut Panel, w, cx| {
+            s.on_window_bounds_changed(w, cx);
+        });
+        let focus = cx.focus_handle();
+        w.focus(&focus);
+        Self {
+            state,
+            mode: initial,
+            generation: 0,
+            visible: !managed || cmd_tx.is_some(),
+            managed,
+            cmd_tx,
+            #[cfg(target_os = "macos")]
+            input_monitoring_denied: managed && input_monitoring_denied(),
+            #[cfg(target_os = "macos")]
+            permission_banner_dismissed: false,
+            has_focus: false,
+            dark_auto,
+            last_material: None,
+            last_locale: None,
+            live: true,
+            pending_rows: None,
+            settings_open: initial == Mode::Settings,
+            scroll: Default::default(),
+            drag_scroll: None,
+            last_scroll: (0, 0),
+            popup: false,
+            modal: None,
+            modal_subs: Vec::new(),
+            focus,
+            manual: None,
+            toast: None,
+            compat_hint: Default::default(),
+            placement_settled: !managed,
+            settled_settings_size: None,
+            pending_settings_size: None,
+            unconfirmed_settings_size: None,
+            resize_token: 0,
+            _sub: Some(sub),
+            _bounds_sub: Some(bounds_sub),
+        }
+    }
+
+    fn dispatch_command(&self, c: &Command) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(c.clone());
+        } else {
+            send(c);
+        }
+    }
+
     /// 获取当前设置窗口应使用的有效逻辑尺寸（优先未提交/待确认尺寸，其次持久化偏好）。
     fn effective_settings_window_size(&self) -> [u32; 2] {
         self.pending_settings_size
@@ -646,6 +781,39 @@ impl Panel {
         }
     }
 
+    fn prepare_open(&mut self, m: Mode, w: &mut Window, cx: &mut Context<Self>) {
+        self.mode = m;
+        self.settings_open = m == Mode::Settings;
+        self.modal = None;
+        self.modal_subs.clear();
+        self.compat_hint.cancel_keyboard_pick();
+        if !self.state.demo {
+            if self.state.prefs.show_release_notes_on_update
+                && self
+                    .state
+                    .installed_release_notes
+                    .as_ref()
+                    .is_some_and(|notes| {
+                        notes.version != self.state.prefs.last_seen_release_notes_version
+                    })
+            {
+                self.modal = Some(Dialog::WhatsNew);
+            } else if m == Mode::Flyout {
+                let now = unix_now_secs();
+                if self.state.prefs.should_show_star_prompt(now) {
+                    self.modal = Some(Dialog::SupportStar);
+                    self.state.prefs.last_star_prompt_at = now;
+                    self.issue(Command::RecordStarPrompt(now), cx);
+                }
+            }
+        }
+        self.popup = false;
+        w.focus(&self.focus);
+        self.dark_auto = dark_from_window(w);
+        self.visible = true;
+        self.has_focus = false;
+    }
+
     fn hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_settings_size(None, cx);
         if !self.managed {
@@ -656,12 +824,12 @@ impl Panel {
             self.visible = false;
             self.has_focus = false;
             hide_native_window(w);
-            send(&Command::Hidden(self.generation));
+            self.dispatch_command(&Command::Hidden(self.generation));
         }
     }
     fn issue(&mut self, c: Command, cx: &mut Context<Self>) {
         if self.managed {
-            send(&c)
+            self.dispatch_command(&c)
         } else {
             if let Command::DeviceRequest(ref j) = c {
                 self.state.demo_request(j);
@@ -704,6 +872,18 @@ impl Panel {
     fn t(&self, k: &str) -> &'static str {
         strings::label(locale(&self.state.prefs), k)
     }
+    fn apply_state(&mut self, st: State, w: &Window, cx: &mut Context<Self>) -> bool {
+        let repaint = (self.visible && !self.settings_open && self.live)
+            || !self.state.same_except_sample_time(&st);
+        let before = self.skin().dark;
+        self.accept(st, cx);
+        if self.skin().dark != before {
+            material::apply(w, self.skin().dark);
+        }
+        self.reconcile(cx);
+        repaint
+    }
+
     fn accept(&mut self, mut st: State, cx: &mut Context<Self>) {
         let completed = self
             .manual
@@ -881,6 +1061,240 @@ impl UiInbox {
             .collect()
     }
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn application() -> Application {
+    Application::new().with_assets(assets::Icons)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct HostedPanel {
+    handle: WindowHandle<Panel>,
+}
+
+#[cfg(target_os = "macos")]
+impl HostedPanel {
+    pub(crate) fn open(
+        cx: &mut App,
+        initial: Mode,
+        anchor: Option<[f64; 4]>,
+        state: State,
+        cmd_tx: std::sync::mpsc::Sender<Command>,
+    ) -> Option<Self> {
+        let [width, height] = if initial == Mode::Flyout {
+            FLYOUT_WINDOW_SIZE
+        } else {
+            state.prefs.settings_window_size()
+        };
+        let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
+        let handle = match cx.open_window(
+            WindowOptions {
+                titlebar: None,
+                show: true,
+                focus: true,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Blurred,
+                is_resizable: true,
+                window_min_size: Some(size(
+                    px(MIN_SETTINGS_WINDOW_SIZE[0] as f32),
+                    px(MIN_SETTINGS_WINDOW_SIZE[1] as f32),
+                )),
+                ..Default::default()
+            },
+            |w, cx| {
+                cx.new(|cx| {
+                    let mut panel = Panel::new(w, cx, initial, state, true, Some(cmd_tx));
+                    panel.prepare_open(initial, w, cx);
+                    panel
+                })
+            },
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                eprintln!("GPUI window: {error}");
+                return None;
+            }
+        };
+        let panel = Self { handle };
+        panel.show(cx, initial, anchor);
+        Some(panel)
+    }
+
+    pub(crate) fn apply_state(&self, cx: &mut App, state: State) -> bool {
+        self.handle
+            .update(cx, |s, w, cx| {
+                if s.apply_state(state, w, cx) {
+                    cx.notify();
+                }
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn present(
+        &self,
+        cx: &mut App,
+        mode: Mode,
+        anchor: Option<[f64; 4]>,
+        state: State,
+    ) -> bool {
+        match self.handle.update(cx, |s, w, cx| {
+            if s.visible && s.mode == Mode::Flyout && mode == Mode::Flyout {
+                s.hide(w, cx);
+                s.apply_state(state, w, cx);
+                return false;
+            }
+            s.commit_pending_settings_size(None, cx);
+            s.apply_state(state, w, cx);
+            s.placement_settled = false;
+            s.settled_settings_size = None;
+            s.prepare_open(mode, w, cx);
+            material::apply(w, s.skin().dark);
+            cx.notify();
+            true
+        }) {
+            Ok(show) => {
+                if show {
+                    self.show(cx, mode, anchor);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn hide(&self, cx: &mut App) {
+        let _ = self.handle.update(cx, Panel::hide);
+    }
+
+    fn show(&self, cx: &App, mode: Mode, anchor: Option<[f64; 4]>) {
+        let handle = self.handle;
+        // AppKit can deliver resize and display callbacks synchronously. Let GPUI
+        // return its app and window borrows before changing the native frame.
+        cx.spawn(async move |cx| {
+            let Ok(Some((window, settings_size))) = handle.update(cx, |s, w, _| {
+                if !s.visible || s.mode != mode {
+                    return None;
+                }
+                let Some(window) = ns_window(w) else {
+                    eprintln!("Cannot present GPUI panel: AppKit window unavailable");
+                    return None;
+                };
+                Some((window, s.effective_settings_window_size()))
+            }) else {
+                return;
+            };
+            let settled = place_appkit_window(&window, mode, anchor, settings_size);
+            if cx.update(|app| app.activate(true)).is_err() {
+                return;
+            }
+            window.makeKeyAndOrderFront(None);
+            let _ = handle.update(cx, |s, _, _| {
+                s.has_focus = window.isKeyWindow();
+                s.settled_settings_size = settled;
+                s.placement_settled = true;
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn place_appkit_window(
+    window: &objc2_app_kit::NSWindow,
+    mode: Mode,
+    anchor: Option<[f64; 4]>,
+    settings_size: [u32; 2],
+) -> Option<[u32; 2]> {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen, NSWindowCollectionBehavior,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    let flyout = mode == Mode::Flyout;
+    let anchor = anchor.filter(|_| flyout);
+    window.setLevel(if flyout {
+        NSPopUpMenuWindowLevel
+    } else {
+        NSNormalWindowLevel
+    });
+    window.setCollectionBehavior(if flyout {
+        NSWindowCollectionBehavior::MoveToActiveSpace
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+    } else {
+        NSWindowCollectionBehavior::Default
+    });
+
+    let mtm: MainThreadMarker = window.mtm();
+    let screen = anchor
+        .and_then(|[x, y, width, height]| {
+            let (x, y) = (x + width / 2., y + height / 2.);
+            let screens = NSScreen::screens(mtm);
+            (0..screens.count())
+                .map(|i| screens.objectAtIndex(i))
+                .find(|screen| {
+                    let frame = screen.frame();
+                    x >= frame.origin.x
+                        && x < frame.origin.x + frame.size.width
+                        && y >= frame.origin.y
+                        && y < frame.origin.y + frame.size.height
+                })
+        })
+        .or_else(|| NSScreen::mainScreen(mtm))
+        .or_else(|| window.screen())?;
+    let area = screen.visibleFrame();
+    let [width, height] = if flyout {
+        FLYOUT_WINDOW_SIZE
+    } else {
+        settings_size
+    };
+    let preferred = window.frameRectForContentRect(NSRect::new(
+        NSPoint::new(0., 0.),
+        NSSize::new(f64::from(width), f64::from(height)),
+    ));
+    let [x, y, width, height] = if let Some(anchor) = anchor {
+        anchored_frame(
+            anchor,
+            [
+                area.origin.x,
+                area.origin.y,
+                area.size.width,
+                area.size.height,
+            ],
+            [preferred.size.width, preferred.size.height],
+        )
+    } else {
+        let width = preferred.size.width.min(area.size.width);
+        let height = preferred.size.height.min(area.size.height);
+        [
+            area.origin.x + (area.size.width - width) / 2.,
+            area.origin.y + (area.size.height - height) / 2.,
+            width,
+            height,
+        ]
+    };
+    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+    let content = window.contentRectForFrameRect(frame).size;
+    // A small screen can require a frame below the regular settings minimum.
+    window.setContentMinSize(NSSize::new(
+        content
+            .width
+            .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[0])),
+        content
+            .height
+            .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[1])),
+    ));
+    window.setFrame_display(frame, true);
+    if flyout {
+        None
+    } else {
+        let actual = window.contentRectForFrameRect(window.frame()).size;
+        Some(clamp_settings_window_size([
+            actual.width.round() as u32,
+            actual.height.round() as u32,
+        ]))
+    }
+}
+
 pub fn run(managed: bool, initial: Mode) {
     let (tx, rx) = async_channel::bounded::<()>(1);
     let inbox = std::sync::Arc::new(std::sync::Mutex::new(UiInbox::default()));
@@ -933,66 +1347,12 @@ pub fn run(managed: bool, initial: Mode) {
                 },
                 |w, cx| {
                     cx.new(|cx| {
-                        let dark_auto = dark_from_window(w);
-                        sync_window_style(w, initial == Mode::Settings);
-                        material::apply(w, dark_auto);
-                        w.set_window_title(&format!(
-                            "{} · GPUI",
-                            strings::label(locale(&Prefs::default()), "app.header_title")
-                        ));
-                        let sub = cx.observe_window_activation(w, |s: &mut Panel, w, cx| {
-                            if w.is_window_active() {
-                                s.has_focus = true;
-                                let before = s.skin().dark;
-                                s.dark_auto = dark_from_window(w);
-                                if s.skin().dark != before {
-                                    material::apply(w, s.skin().dark);
-                                    cx.notify();
-                                }
-                            } else if s.managed && s.has_focus && s.mode == Mode::Flyout {
-                                s.hide(w, cx)
-                            }
-                        });
-                        let bounds_sub = cx.observe_window_bounds(w, |s: &mut Panel, w, cx| {
-                            s.on_window_bounds_changed(w, cx);
-                        });
-                        let focus = cx.focus_handle();
-                        w.focus(&focus);
-                        Panel {
-                            state: if managed {
-                                Default::default()
-                            } else {
-                                State::demo()
-                            },
-                            mode: initial,
-                            generation: 0,
-                            visible: !managed,
-                            has_focus: false,
-                            managed,
-                            dark_auto,
-                            last_material: None,
-                            last_locale: None,
-                            live: true,
-                            pending_rows: None,
-                            settings_open: initial == Mode::Settings,
-                            scroll: Default::default(),
-                            drag_scroll: None,
-                            last_scroll: (0, 0),
-                            popup: false,
-                            modal: None,
-                            modal_subs: Vec::new(),
-                            focus,
-                            manual: None,
-                            toast: None,
-                            compat_hint: Default::default(),
-                            placement_settled: !managed,
-                            settled_settings_size: None,
-                            pending_settings_size: None,
-                            unconfirmed_settings_size: None,
-                            resize_token: 0,
-                            _sub: Some(sub),
-                            _bounds_sub: Some(bounds_sub),
-                        }
+                        let state = if managed {
+                            State::default()
+                        } else {
+                            State::demo()
+                        };
+                        Panel::new(w, cx, initial, state, managed, None)
                     })
                 },
             );
@@ -1017,15 +1377,7 @@ pub fn run(managed: bool, initial: Mode) {
                             if h.update(cx, |s, w, cx| {
                                 match ev {
                                     Event::State(st) => {
-                                        let repaint = (s.visible && !s.settings_open && s.live)
-                                            || !s.state.same_except_sample_time(&st);
-                                        let before = s.skin().dark;
-                                        s.accept(*st, cx);
-                                        if s.skin().dark != before {
-                                            material::apply(w, s.skin().dark);
-                                        }
-                                        s.reconcile(cx);
-                                        if !repaint {
+                                        if !s.apply_state(*st, w, cx) {
                                             return;
                                         }
                                     }
@@ -1034,38 +1386,7 @@ pub fn run(managed: bool, initial: Mode) {
                                         s.placement_settled = false;
                                         s.settled_settings_size = None;
                                         s.generation = g;
-                                        s.mode = m;
-                                        s.settings_open = m == Mode::Settings;
-                                        s.modal = None;
-                                        s.modal_subs.clear();
-                                        s.compat_hint.cancel_keyboard_pick();
-                                        if !s.state.demo {
-                                            if s.state.prefs.show_release_notes_on_update
-                                                && s.state
-                                                    .installed_release_notes
-                                                    .as_ref()
-                                                    .is_some_and(|notes| {
-                                                        notes.version
-                                                            != s.state
-                                                                .prefs
-                                                                .last_seen_release_notes_version
-                                                    })
-                                            {
-                                                s.modal = Some(Dialog::WhatsNew);
-                                            } else if m == Mode::Flyout {
-                                                let now = unix_now_secs();
-                                                if s.state.prefs.should_show_star_prompt(now) {
-                                                    s.modal = Some(Dialog::SupportStar);
-                                                    s.state.prefs.last_star_prompt_at = now;
-                                                    s.issue(Command::RecordStarPrompt(now), cx);
-                                                }
-                                            }
-                                        }
-                                        s.popup = false;
-                                        w.focus(&s.focus);
-                                        s.dark_auto = dark_from_window(w);
-                                        s.visible = true;
-                                        s.has_focus = false;
+                                        s.prepare_open(m, w, cx);
                                         let target = s.effective_settings_window_size();
                                         let _ = place(w, m, a, true, target);
                                         material::apply(w, s.skin().dark);
@@ -1084,7 +1405,7 @@ pub fn run(managed: bool, initial: Mode) {
                                                     } else {
                                                         None
                                                     };
-                                                    send(&Command::Presented(g));
+                                                    s.dispatch_command(&Command::Presented(g));
                                                     s.placement_settled = true;
                                                 }
                                             });
@@ -1095,7 +1416,7 @@ pub fn run(managed: bool, initial: Mode) {
                                         if s.visible {
                                             s.hide(w, cx)
                                         } else {
-                                            send(&Command::Hidden(g));
+                                            s.dispatch_command(&Command::Hidden(g));
                                         }
                                     }
                                     _ => (),
@@ -1120,6 +1441,34 @@ pub fn run(managed: bool, initial: Mode) {
 mod audit_child_mail {
     use super::{COMPATIBLE_HINT_WINDOW, CompatibleHintTracker, EngineMode, Row, UiInbox};
     use crate::model::{Event, Mode, State};
+    #[test]
+    fn anchored_frame_fits_under_status_item_and_within_screen_edges() {
+        use super::anchored_frame;
+
+        let screen = [0., 0., 1440., 900.];
+        let preferred = [380., 540.];
+        assert_eq!(
+            anchored_frame([1340., 900., 24., 24.], screen, preferred),
+            [984., 354., 380., 540.]
+        );
+        assert_eq!(
+            anchored_frame([2., 900., 24., 24.], screen, preferred),
+            [6., 354., 380., 540.]
+        );
+        assert_eq!(
+            anchored_frame([1430., 100., 24., 24.], screen, preferred),
+            [1054., 6., 380., 89.]
+        );
+        assert_eq!(
+            anchored_frame([-110., 200., 20., 24.], [-300., 20., 220., 180.], preferred),
+            [-294., 26., 208., 168.]
+        );
+        assert_eq!(
+            anchored_frame([0., 10., 2., 2.], [0., 0., 10., 10.], preferred),
+            [6., 5., 0., 0.]
+        );
+    }
+
     #[test]
     fn last_state_and_intent_before_terminal_exit() {
         let mut q = UiInbox::default();

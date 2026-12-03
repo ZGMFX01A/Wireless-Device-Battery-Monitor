@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor
 // See LICENSE in the repository root for the full terms.
 
-use super::AppError;
+use super::{AppError, migrate_alerts, notify_level, read_alerts, save_alerts};
 use crate::{
     icon,
     model::*,
@@ -465,60 +465,6 @@ fn menu(key: &MenuKey) -> Menu {
         None,
     ));
     m
-}
-fn notify_level(old: Option<u8>, value: u8, threshold: u8) -> (Option<u8>, bool) {
-    if value == 0 || threshold == 0 {
-        return (old, false);
-    }
-    let last = old.unwrap_or(101);
-    if value > threshold {
-        return (if last <= threshold { Some(value) } else { old }, false);
-    }
-    if last > threshold || (value < last && (value <= 5 || last - value >= 5)) {
-        (Some(value), true)
-    } else {
-        (old, false)
-    }
-}
-fn migrate_alerts(old: &mut BTreeMap<String, u8>, known: &[battery_protocol::Descriptor]) -> bool {
-    let mut changed = false;
-    let old_keys: Vec<_> = old
-        .keys()
-        .filter(|k| k.starts_with("hid:") && !known.iter().any(|d| &d.id == *k))
-        .cloned()
-        .collect();
-    for key in old_keys {
-        let mut ds = known.iter().filter(|d| d.legacy_ids.contains(&key));
-        if let Some(d) = ds.next()
-            && ds.next().is_none()
-            && let Some(v) = old.remove(&key)
-        {
-            old.entry(d.id.clone()).or_insert(v);
-            changed = true;
-        }
-    }
-    changed
-}
-fn read_alerts(dir: &std::path::Path) -> std::io::Result<BTreeMap<String, u8>> {
-    let read = |name: &str| -> std::io::Result<BTreeMap<String, u8>> {
-        let bytes = std::fs::read(dir.join(name))?;
-        serde_json::from_slice(&bytes).map_err(std::io::Error::other)
-    };
-    match read("notifications-v2.json") {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => read("notifications.json"),
-        x => x,
-    }
-}
-fn save_alerts(levels: &BTreeMap<String, u8>) -> Result<(), String> {
-    let p = Prefs::path()?;
-    let dir = p.parent().ok_or("invalid path")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut t = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut t, levels).map_err(|e| e.to_string())?;
-    t.as_file().sync_all().map_err(|e| e.to_string())?;
-    t.persist(dir.join("notifications-v2.json"))
-        .map_err(|e| e.error.to_string())?;
-    Ok(())
 }
 fn balloon(tray: &tray_icon::TrayIcon, title: &str, text: &str) {
     let mut n = NOTIFYICONDATAW::default();

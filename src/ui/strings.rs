@@ -234,6 +234,19 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Failed to save settings.",
             "Не удалось сохранить настройки.",
         ),
+        "permission.input_monitoring.title" => (
+            "需要「输入监控」权限",
+            "Input Monitoring permission needed",
+            "Требуется доступ к «Мониторингу ввода»",
+        ),
+        "permission.input_monitoring.body" => (
+            "macOS 阻止了部分 HID 接收器的电量读取。请在系统设置中授权后重新扫描。",
+            "macOS is blocking battery reads on some HID receivers. Grant access in System Settings, then rescan.",
+            "macOS блокирует чтение заряда некоторых HID-приёмников. Разрешите доступ в системных настройках и повторите сканирование.",
+        ),
+        "permission.input_monitoring.action" => {
+            ("打开系统设置", "Open System Settings", "Открыть настройки")
+        }
         "app.header_title" => ("无线设备电量", "Device Battery", "Заряд устройств"),
         "app.already_running" => (
             "应用已在运行。请先从托盘退出。",
