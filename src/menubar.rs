@@ -571,8 +571,7 @@ pub(crate) fn tooltip_frame(anchor: [f64; 4], visible: [f64; 4], size: [f64; 2])
 /// 测量单行文本在指定字体下的逻辑尺寸。
 fn measure_text(text: &str, font: &NSFont) -> NSSize {
     let ns_text = NSString::from_str(text);
-    let attrs =
-        unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[font as &AnyObject]) };
+    let attrs = unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[font as &AnyObject]) };
     unsafe { ns_text.sizeWithAttributes(Some(&attrs)) }
 }
 
@@ -657,31 +656,32 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
             unsafe { msg_send![NSMutableParagraphStyle::class(), new] };
         truncate_style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
 
-        let draw_clipped = |text: &str, font: &NSFont, color_rgb: u32, left: f64, top: f64, w: f64, row_h: f64| {
-            let ns_text = NSString::from_str(text);
-            let color = rgb_color(color_rgb);
-            let attrs = unsafe {
-                NSDictionary::from_slices(
-                    &[
-                        NSFontAttributeName,
-                        NSForegroundColorAttributeName,
-                        NSParagraphStyleAttributeName,
-                    ],
-                    &[
-                        font as &AnyObject,
-                        &*color as &AnyObject,
-                        &*truncate_style as &AnyObject,
-                    ],
-                )
+        let draw_clipped =
+            |text: &str, font: &NSFont, color_rgb: u32, left: f64, top: f64, w: f64, row_h: f64| {
+                let ns_text = NSString::from_str(text);
+                let color = rgb_color(color_rgb);
+                let attrs = unsafe {
+                    NSDictionary::from_slices(
+                        &[
+                            NSFontAttributeName,
+                            NSForegroundColorAttributeName,
+                            NSParagraphStyleAttributeName,
+                        ],
+                        &[
+                            font as &AnyObject,
+                            &*color as &AnyObject,
+                            &*truncate_style as &AnyObject,
+                        ],
+                    )
+                };
+                let text_h = unsafe { ns_text.sizeWithAttributes(Some(&attrs)) }.height;
+                let text_top = top + (row_h - text_h) / 2.0;
+                let draw_rect = NSRect::new(
+                    NSPoint::new(left, to_y(text_top, text_h)),
+                    NSSize::new(w.max(0.0), text_h.ceil()),
+                );
+                unsafe { ns_text.drawInRect_withAttributes(draw_rect, Some(&attrs)) };
             };
-            let text_h = unsafe { ns_text.sizeWithAttributes(Some(&attrs)) }.height;
-            let text_top = top + (row_h - text_h) / 2.0;
-            let draw_rect = NSRect::new(
-                NSPoint::new(left, to_y(text_top, text_h)),
-                NSSize::new(w.max(0.0), text_h.ceil()),
-            );
-            unsafe { ns_text.drawInRect_withAttributes(draw_rect, Some(&attrs)) };
-        };
 
         if content.rows.is_empty() {
             let empty_text = label(content.locale, "tray.no_devices");
@@ -720,7 +720,10 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
                     icon,
                     row.icon_color.unwrap_or_else(|| skin.dim_rgb()),
                     NSRect::new(
-                        NSPoint::new(rect.origin.x + TOOLTIP_INSET_X, to_y(icon_top, TOOLTIP_GLYPH_SIZE)),
+                        NSPoint::new(
+                            rect.origin.x + TOOLTIP_INSET_X,
+                            to_y(icon_top, TOOLTIP_GLYPH_SIZE),
+                        ),
                         NSSize::new(TOOLTIP_GLYPH_SIZE, TOOLTIP_GLYPH_SIZE),
                     ),
                 );
@@ -754,8 +757,8 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
 
         if has_summary {
             let remaining = content.rows.len() - count;
-            let text = label(content.locale, "tray.more")
-                .replace("{count}", &remaining.to_string());
+            let text =
+                label(content.locale, "tray.more").replace("{count}", &remaining.to_string());
             let top = TOOLTIP_INSET_Y + TOOLTIP_ROW_HEIGHT * count as f64;
             rgb_color(divider_rgb).setStroke();
             let div_y = rect.origin.y + rect.size.height - top - 0.5;
@@ -777,11 +780,8 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
         Bool::YES
     });
 
-    let image = NSImage::imageWithSize_flipped_drawingHandler(
-        NSSize::new(width, height),
-        false,
-        &handler,
-    );
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, height), false, &handler);
     image.setCacheMode(NSImageCacheMode::Never);
     image.setTemplate(false);
     image
@@ -861,10 +861,8 @@ impl HoverTooltip {
             [size.width, size.height],
         );
         self.image_view.setImage(Some(&image));
-        self.window.setFrame_display(
-            NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
-            true,
-        );
+        self.window
+            .setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), true);
         self.window.orderFront(None);
     }
 
@@ -964,7 +962,12 @@ impl MenuHandler {
         let button = item.button(self.mtm())?;
         let win = button.window()?;
         let rect = win.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
-        Some([rect.origin.x, rect.origin.y, rect.size.width, rect.size.height])
+        Some([
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ])
     }
 
     fn schedule_hover_timer(&self, delay_secs: f64) {
@@ -1596,7 +1599,11 @@ mod tests {
         assert_eq!(tooltip_visible_rows(2, 800.0), 2);
         assert_eq!(tooltip_visible_rows(12, 800.0), TOOLTIP_MAX_ROWS);
         assert_eq!(
-            tooltip_frame([1340.0, 900.0, 24.0, 24.0], [0.0, 0.0, 1440.0, 900.0], [200.0, 74.0]),
+            tooltip_frame(
+                [1340.0, 900.0, 24.0, 24.0],
+                [0.0, 0.0, 1440.0, 900.0],
+                [200.0, 74.0]
+            ),
             [1234.0, 820.0, 200.0, 74.0]
         );
 
@@ -1611,7 +1618,10 @@ mod tests {
         let image = tooltip_image(&content, content.rows.len());
         let size = image.size();
         assert!(size.width >= TOOLTIP_MIN_WIDTH && size.width <= TOOLTIP_MAX_WIDTH);
-        assert_eq!(size.height, 2.0 * TOOLTIP_INSET_Y + 2.0 * TOOLTIP_ROW_HEIGHT);
+        assert_eq!(
+            size.height,
+            2.0 * TOOLTIP_INSET_Y + 2.0 * TOOLTIP_ROW_HEIGHT
+        );
 
         for (appearance, bg_rgb) in [
             (unsafe { NSAppearanceNameAqua }, [0xf5, 0xf8, 0xfc]),

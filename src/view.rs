@@ -16,7 +16,8 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
-const PROJECT_HOME_URL: &str = "https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor";
+const PROJECT_HOME_URL: &str = "https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/";
+const PROJECT_REPO_URL: &str = "https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor";
 /// 触发兼容模式提示弹窗的连续无果操作统计窗口（60 秒）。
 const COMPATIBLE_HINT_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 /// 短时间窗口内连续未发现新设备的最小触发次数。
@@ -844,8 +845,9 @@ impl Panel {
     /// 计算当前 macOS 菜单栏浮窗所需紧凑逻辑尺寸。
     #[cfg(target_os = "macos")]
     fn desired_flyout_size(&self) -> [u32; 2] {
-        let banners = usize::from(self.input_monitoring_denied && !self.permission_banner_dismissed)
-            + usize::from(self.bluetooth_denied && !self.bluetooth_banner_dismissed);
+        let banners =
+            usize::from(self.input_monitoring_denied && !self.permission_banner_dismissed)
+                + usize::from(self.bluetooth_denied && !self.bluetooth_banner_dismissed);
         macos_flyout_size(
             self.state.rows.len(),
             self.settings_open,
@@ -1417,11 +1419,7 @@ fn place_appkit_window(
         .or_else(|| NSScreen::mainScreen(mtm))
         .or_else(|| window.screen())?;
     let area = screen.visibleFrame();
-    let [width, height] = if flyout {
-        flyout_size
-    } else {
-        settings_size
-    };
+    let [width, height] = if flyout { flyout_size } else { settings_size };
     let preferred = window.frameRectForContentRect(NSRect::new(
         NSPoint::new(0., 0.),
         NSSize::new(f64::from(width), f64::from(height)),
@@ -1653,11 +1651,26 @@ mod audit_child_mail {
     fn macos_flyout_size_fits_content_compactly() {
         use super::{MACOS_FLYOUT_EXPANDED_HEIGHT, MACOS_FLYOUT_WIDTH, macos_flyout_size};
 
-        assert_eq!(macos_flyout_size(0, false, false, 0), [MACOS_FLYOUT_WIDTH, 322]);
-        assert_eq!(macos_flyout_size(1, false, false, 0), [MACOS_FLYOUT_WIDTH, 240]);
-        assert_eq!(macos_flyout_size(1, false, false, 1), [MACOS_FLYOUT_WIDTH, 344]);
-        assert_eq!(macos_flyout_size(2, false, false, 0), [MACOS_FLYOUT_WIDTH, 358]);
-        assert_eq!(macos_flyout_size(3, false, false, 0), [MACOS_FLYOUT_WIDTH, 476]);
+        assert_eq!(
+            macos_flyout_size(0, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 322]
+        );
+        assert_eq!(
+            macos_flyout_size(1, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 240]
+        );
+        assert_eq!(
+            macos_flyout_size(1, false, false, 1),
+            [MACOS_FLYOUT_WIDTH, 344]
+        );
+        assert_eq!(
+            macos_flyout_size(2, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 358]
+        );
+        assert_eq!(
+            macos_flyout_size(3, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 476]
+        );
         assert_eq!(
             macos_flyout_size(5, false, false, 0),
             [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]

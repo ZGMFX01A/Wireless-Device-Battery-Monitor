@@ -722,7 +722,7 @@ impl Panel {
                         cx.listener(|s, _, _, cx| {
                             s.modal = None;
                             cx.notify();
-                            cx.open_url(PROJECT_HOME_URL);
+                            cx.open_url(PROJECT_REPO_URL);
                         }),
                     ),
                 );
@@ -890,7 +890,7 @@ impl Panel {
                             render_release_notes(content, k).into_any_element()
                         }),
                 );
-                let url = format!("{PROJECT_HOME_URL}/releases/tag/v{version}");
+                let url = format!("{PROJECT_REPO_URL}/releases/tag/v{version}");
                 footer = footer
                     .child(
                         footbtn("whats-new-release", self.t("update.view_release"), false, k)

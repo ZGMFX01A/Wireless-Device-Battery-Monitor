@@ -1,0 +1,143 @@
+# SPDX-FileCopyrightText: 2026 ZGMFX01A
+# SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor
+# See LICENSE in the repository root for the full terms.
+
+name: macOS Pre-release
+on:
+  push:
+    tags:
+      - 'macos-beta-*'
+permissions:
+  contents: write
+concurrency:
+  group: macos-prerelease-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build and publish macOS Universal test DMG
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - name: Validate tag and credentials
+        id: identity
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRIVATE_CORE_ACCESS_TOKEN: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^macos-beta-[0-9A-Za-z._-]+$ ]] || {
+            echo "Invalid macOS pre-release tag: $RELEASE_TAG" >&2
+            exit 1
+          }
+          [[ -n "$PRIVATE_CORE_ACCESS_TOKEN" ]] || {
+            echo "Missing PRIVATE_CORE_ACCESS_TOKEN secret" >&2
+            exit 1
+          }
+          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout application tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ steps.identity.outputs.tag }}
+          path: mouse-battery
+          persist-credentials: false
+
+      - name: Checkout latest private core
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
+          path: mouse-battery-core
+          token: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the repository-pinned toolchain
+        working-directory: mouse-battery
+        run: |
+          set -euo pipefail
+          toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+          [[ -n "$toolchain" ]]
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Check the application and core on macOS
+        working-directory: mouse-battery
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo fmt --manifest-path ../mouse-battery-core/Cargo.toml --check
+          cargo clippy --bin mouse-battery-gpui --tests -- -D warnings
+          cargo clippy -p battery-protocol -- -D warnings
+          cargo test --locked -p battery-protocol
+          cargo test --locked --bin mouse-battery-gpui
+
+      - name: Build the Universal application and disk image
+        working-directory: mouse-battery
+        env:
+          WDBM_CODESIGN_IDENTITY: ${{ secrets.WDBM_CODESIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-macos.sh --arch universal --out-dir dist
+
+      - name: Prepare verified pre-release assets
+        working-directory: mouse-battery
+        env:
+          RELEASE_TAG: ${{ steps.identity.outputs.tag }}
+        run: |
+          set -euo pipefail
+          info=dist/build-info-macos.json
+          artifact="$(jq -er .artifact "$info")"
+          src_dmg="dist/$artifact"
+          [[ -s "$src_dmg" ]]
+          size="$(stat -f%z "$src_dmg")"
+          checksum="$(shasum -a 256 < "$src_dmg")"
+          sha256="${checksum%% *}"
+          jq -e --arg name "$artifact" --arg sha "$sha256" --argjson size "$size" '
+            .artifact == $name and .arch == "universal" and .sha256 == $sha and .size == $size
+          ' "$info" >/dev/null
+
+          upload_name="WirelessDeviceBatteryMonitor-${RELEASE_TAG}.dmg"
+          cp -f "$src_dmg" "dist/$upload_name"
+          printf '%s  %s\n' "$sha256" "$upload_name" > dist/SHA256SUMS.txt
+
+      - name: Upload macOS pre-release workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-prerelease-${{ steps.identity.outputs.tag }}
+          path: |
+            mouse-battery/dist/WirelessDeviceBatteryMonitor-macos-beta-*.dmg
+            mouse-battery/dist/SHA256SUMS.txt
+            mouse-battery/dist/build-info-macos.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish Universal DMG to GitHub Pre-release
+        working-directory: mouse-battery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.identity.outputs.tag }}
+        run: |
+          set -euo pipefail
+          upload_dmg="dist/WirelessDeviceBatteryMonitor-${RELEASE_TAG}.dmg"
+          sums="dist/SHA256SUMS.txt"
+          [[ -s "$upload_dmg" && -s "$sums" ]]
+
+          if gh release view "$RELEASE_TAG" --json isPrerelease >/dev/null 2>&1; then
+            is_pre="$(gh release view "$RELEASE_TAG" --json isPrerelease --jq .isPrerelease)"
+            [[ "$is_pre" == "true" ]] || {
+              echo "Refusing to upload test DMG to non-prerelease $RELEASE_TAG" >&2
+              exit 1
+            }
+            gh release upload "$RELEASE_TAG" "$upload_dmg" "$sums" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$upload_dmg" "$sums" \
+              --prerelease \
+              --title "macOS 测试版 (${RELEASE_TAG})" \
+              --notes "macOS Universal 测试版（Apple Silicon + Intel），仅供测试体验，不影响 Windows 正式版更新通道。"
+          fi
