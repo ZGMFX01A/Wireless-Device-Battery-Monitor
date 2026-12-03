@@ -6,7 +6,7 @@
 
 use crate::{
     device_display::DeviceIcon,
-    model::{Priority, State, Style},
+    model::{Priority, State, Style, TaskbarLayout},
     view::{
         locale,
         strings::{Locale, label},
@@ -18,16 +18,20 @@ use block2::RcBlock;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, Weak},
-    runtime::Bool,
+    runtime::{AnyObject, Bool},
     sel,
 };
 use objc2_app_kit::{
-    NSAppearance, NSApplication, NSBitmapFormat, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace,
-    NSEventMask, NSEventType, NSFontWeightMedium, NSImage, NSImageCacheMode,
-    NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSAppearance, NSApplication, NSAttributedStringNSStringDrawing, NSBitmapFormat,
+    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEventMask, NSEventType, NSFont,
+    NSFontAttributeName, NSFontWeightBold, NSFontWeightMedium, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSImage, NSImageCacheMode, NSImageSymbolConfiguration, NSMenu,
+    NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSStringDrawing,
     NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString,
+};
 use std::cell::{Cell, RefCell};
 
 const MAX_MENUBAR_ITEMS: usize = 4;
@@ -38,6 +42,8 @@ const ICON_GAP: f64 = 2.0;
 const ITEM_WIDTH: f64 = DEVICE_WIDTH + ICON_GAP + BATTERY_SIZE;
 const ITEM_SPACING: f64 = 7.0;
 const STRIP_PADDING: f64 = 2.0;
+const STACKED_MIN_WIDTH: f64 = 18.0;
+const STACKED_SPACING: f64 = 5.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MenuBarItem {
@@ -55,6 +61,8 @@ pub(crate) struct MenuBarPresentation {
     pub menu_devices: Vec<String>,
     pub locale: Locale,
     pub style: Style,
+    pub layout: TaskbarLayout,
+    pub low_threshold: u8,
 }
 
 impl MenuBarPresentation {
@@ -126,6 +134,8 @@ impl MenuBarPresentation {
             menu_devices,
             locale,
             style: state.prefs.style.clone(),
+            layout: state.prefs.taskbar_layout.clone(),
+            low_threshold: state.prefs.low,
         }
     }
 }
@@ -162,7 +172,24 @@ fn draw_battery(percent: Option<u8>, charging: bool, style: &Style, dark: bool, 
     }
 }
 
-fn draw_device_symbol(item: &MenuBarItem, dark: bool, x: f64, center_y: f64) {
+fn menu_bar_ink(dark: bool) -> Retained<NSColor> {
+    if dark {
+        NSColor::whiteColor()
+    } else {
+        NSColor::blackColor()
+    }
+}
+
+fn rgb_color(rgb: u32) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from((rgb >> 16) & 0xff) / 255.0,
+        f64::from((rgb >> 8) & 0xff) / 255.0,
+        f64::from(rgb & 0xff) / 255.0,
+        1.0,
+    )
+}
+
+fn draw_device_symbol(item: &MenuBarItem, dark: bool, bounds: NSRect, stacked: bool) {
     let name = match item.icon {
         DeviceIcon::Mouse => "computermouse",
         DeviceIcon::Keyboard => "keyboard",
@@ -177,19 +204,15 @@ fn draw_device_symbol(item: &MenuBarItem, dark: bool, x: f64, center_y: f64) {
     ) else {
         return;
     };
-    let color = match item.icon_color {
-        Some(rgb) => NSColor::colorWithSRGBRed_green_blue_alpha(
-            f64::from((rgb >> 16) & 0xff) / 255.0,
-            f64::from((rgb >> 8) & 0xff) / 255.0,
-            f64::from(rgb & 0xff) / 255.0,
-            1.0,
-        ),
-        None if dark => NSColor::whiteColor(),
-        None => NSColor::blackColor(),
+    let color = item
+        .icon_color
+        .map_or_else(|| menu_bar_ink(dark), rgb_color);
+    let (point_size, weight) = if stacked {
+        (9.5, unsafe { NSFontWeightSemibold })
+    } else {
+        (12.0, unsafe { NSFontWeightMedium })
     };
-    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, unsafe {
-        NSFontWeightMedium
-    });
+    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(point_size, weight);
     let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(
         &[&*color; 3],
     ));
@@ -198,25 +221,75 @@ fn draw_device_symbol(item: &MenuBarItem, dark: bool, x: f64, center_y: f64) {
         return;
     };
     let size = symbol.size();
-    let scale = (DEVICE_WIDTH / size.width).min(1.0);
+    let mut scale = (bounds.size.width / size.width).min(1.0);
+    if stacked {
+        scale = scale.min(bounds.size.height / size.height);
+    }
     let size = NSSize::new(size.width * scale, size.height * scale);
     let origin = NSPoint::new(
-        x + (DEVICE_WIDTH - size.width) / 2.0,
-        center_y - size.height / 2.0,
+        bounds.origin.x + (bounds.size.width - size.width) / 2.0,
+        bounds.origin.y + (bounds.size.height - size.height) / 2.0,
     );
     symbol.drawInRect(NSRect::new(origin, size));
+}
+
+fn stacked_label(item: &MenuBarItem) -> String {
+    match (item.charging, item.percent) {
+        (true, Some(pct)) => format!("⚡{pct}"),
+        (false, Some(pct)) => format!("{pct}"),
+        (true, None) => "⚡".into(),
+        (false, None) => "--".into(),
+    }
+}
+
+fn stacked_label_color(item: &MenuBarItem, low_threshold: u8, dark: bool) -> Retained<NSColor> {
+    if item.charging {
+        rgb_color(if dark { 0x34d399 } else { 0x059669 })
+    } else if low_threshold > 0 && item.percent.is_some_and(|pct| pct <= low_threshold) {
+        rgb_color(if dark { 0xf87171 } else { 0xdc2626 })
+    } else {
+        menu_bar_ink(dark)
+    }
 }
 
 fn status_image(presentation: &MenuBarPresentation) -> Retained<NSImage> {
     let items = presentation.pinned_online.clone();
     let style = presentation.style.clone();
+    let low_threshold = presentation.low_threshold;
     let (percent, charging) = items.first().map_or(
         (presentation.primary_percent, presentation.primary_charging),
         |item| (item.percent, item.charging),
     );
+    let stacked = (items.len() >= 2 && presentation.layout == TaskbarLayout::Stacked).then(|| {
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(8.5, unsafe { NSFontWeightBold });
+        // The font attribute takes an NSFont.
+        let attrs =
+            unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[&*font as &AnyObject]) };
+        let labels: Vec<_> = items
+            .iter()
+            .map(|item| {
+                // Request text presentation so the bolt uses the charging ink.
+                let text = NSString::from_str(&stacked_label(item).replace('⚡', "⚡\u{fe0e}"));
+                let size = unsafe { text.sizeWithAttributes(Some(&attrs)) };
+                (text, size, size.width.max(STACKED_MIN_WIDTH).ceil())
+            })
+            .collect();
+        (font, labels)
+    });
     let width = match items.len() {
         0 | 1 => BAR_HEIGHT,
-        len => 2.0 * STRIP_PADDING + len as f64 * ITEM_WIDTH + (len - 1) as f64 * ITEM_SPACING,
+        len => {
+            let (items_width, spacing) =
+                stacked
+                    .as_ref()
+                    .map_or((len as f64 * ITEM_WIDTH, ITEM_SPACING), |(_, labels)| {
+                        (
+                            labels.iter().map(|(_, _, width)| width).sum(),
+                            STACKED_SPACING,
+                        )
+                    });
+            2.0 * STRIP_PADDING + items_width + (len - 1) as f64 * spacing
+        }
     };
     let handler = RcBlock::new(move |rect: NSRect| {
         let dark = NSAppearance::currentDrawingAppearance()
@@ -233,10 +306,49 @@ fn status_image(presentation: &MenuBarPresentation) -> Retained<NSImage> {
         if items.len() <= 1 {
             let x = rect.origin.x + (rect.size.width - BATTERY_SIZE) / 2.0;
             draw_battery(percent, charging, &style, dark, battery_rect(x));
+        } else if let Some((font, labels)) = &stacked {
+            let mut x = rect.origin.x + STRIP_PADDING;
+            for (item, (text, size, width)) in items.iter().zip(labels) {
+                draw_device_symbol(
+                    item,
+                    dark,
+                    NSRect::new(
+                        NSPoint::new(x, rect.origin.y + 11.5),
+                        NSSize::new(*width, 10.0),
+                    ),
+                    true,
+                );
+                let color = stacked_label_color(item, low_threshold, dark);
+                // Each attribute value has the class required by its key.
+                let label = unsafe {
+                    let attrs = NSDictionary::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName],
+                        &[&**font as &AnyObject, &*color as &AnyObject],
+                    );
+                    NSAttributedString::initWithString_attributes(
+                        NSAttributedString::alloc(),
+                        text,
+                        Some(&attrs),
+                    )
+                };
+                label.drawAtPoint(NSPoint::new(
+                    x + (width - size.width) / 2.0,
+                    rect.origin.y + (0.5 + 11.0 - size.height) / 2.0,
+                ));
+                x += width + STACKED_SPACING;
+            }
         } else {
             let mut x = rect.origin.x + STRIP_PADDING;
             for item in &items {
-                draw_device_symbol(item, dark, x, center_y);
+                draw_device_symbol(
+                    item,
+                    dark,
+                    NSRect::new(
+                        NSPoint::new(x, rect.origin.y),
+                        NSSize::new(DEVICE_WIDTH, rect.size.height),
+                    ),
+                    false,
+                );
                 draw_battery(
                     item.percent,
                     item.charging,
@@ -627,15 +739,68 @@ mod tests {
         assert_eq!(strip(&state), [None, Some(72), Some(35), Some(60)]);
     }
 
-    #[test]
-    fn status_image_draws_at_retina_scale_in_both_appearances() {
-        use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSGraphicsContext};
+    fn layout_fixture() -> MenuBarPresentation {
+        let mut state = State::demo();
+        state.prefs.low = 20;
+        let mut presentation = MenuBarPresentation::of(&state);
+        presentation.pinned_online = [
+            (DeviceIcon::Mouse, Some(0x3b82f6), 72, false),
+            (DeviceIcon::Keyboard, None, 100, false),
+            (DeviceIcon::Headset, None, 85, true),
+            (DeviceIcon::Gamepad, None, 20, false),
+        ]
+        .into_iter()
+        .map(|(icon, icon_color, percent, charging)| MenuBarItem {
+            icon,
+            icon_color,
+            percent: Some(percent),
+            charging,
+        })
+        .collect();
+        presentation
+    }
 
-        let render = |image: &NSImage, appearance: &NSString| {
-            let size = image.size();
-            let width = (2.0 * size.width) as isize;
-            let height = (2.0 * size.height) as isize;
-            let bitmap = unsafe {
+    #[test]
+    fn stacked_is_narrower_for_two_and_four_devices() {
+        let mut presentation = layout_fixture();
+        assert_eq!(presentation.layout, TaskbarLayout::Stacked);
+        assert_eq!(presentation.low_threshold, 20);
+        for (count, inline_width, max_stacked_width) in [(4, 157.0, 105.0), (2, 77.0, 53.0)] {
+            presentation.pinned_online.truncate(count);
+            presentation.layout = TaskbarLayout::Stacked;
+            let stacked = status_image(&presentation).size();
+            presentation.layout = TaskbarLayout::Inline;
+            let inline = status_image(&presentation).size();
+            assert_eq!(inline, NSSize::new(inline_width, 22.0));
+            assert_eq!(stacked.height, 22.0);
+            assert!(stacked.width < inline.width);
+            assert!(stacked.width <= max_stacked_width);
+        }
+        for count in [1, 0] {
+            presentation.pinned_online.truncate(count);
+            for layout in [TaskbarLayout::Stacked, TaskbarLayout::Inline] {
+                presentation.layout = layout;
+                assert_eq!(status_image(&presentation).size(), NSSize::new(22.0, 22.0));
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_text_handles_unknown_battery_percentages() {
+        let mut item = layout_fixture().pinned_online.remove(2);
+        assert_eq!(stacked_label(&item), "⚡85");
+        item.percent = None;
+        assert_eq!(stacked_label(&item), "⚡");
+        item.charging = false;
+        assert_eq!(stacked_label(&item), "--");
+    }
+
+    fn render_at_2x(image: &NSImage, appearance: &NSString) -> Retained<NSBitmapImageRep> {
+        use objc2_app_kit::NSGraphicsContext;
+        let size = image.size();
+        let width = (2.0 * size.width) as isize;
+        let height = (2.0 * size.height) as isize;
+        let bitmap = unsafe {
                 NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
                     NSBitmapImageRep::alloc(),
                     std::ptr::null_mut(),
@@ -649,37 +814,97 @@ mod tests {
                     width * 4,
                     32,
                 )
-            }
-            .unwrap();
-            let graphics = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap).unwrap();
-            NSGraphicsContext::saveGraphicsState_class();
-            NSGraphicsContext::setCurrentContext(Some(&graphics));
-            NSAppearance::appearanceNamed(appearance)
-                .unwrap()
-                .performAsCurrentDrawingAppearance(&RcBlock::new(|| {
-                    image.drawInRect(NSRect::new(
-                        NSPoint::new(0.0, 0.0),
-                        NSSize::new(width as f64, height as f64),
-                    ));
-                }));
-            NSGraphicsContext::restoreGraphicsState_class();
-            bitmap
-        };
-        // Sample only the device symbol columns, before the neighboring battery artwork.
-        let symbol_has_ink = |bitmap: &NSBitmapImageRep, start: isize, expected: [u8; 3]| {
-            (start..start + 26).any(|x| {
-                (0..44).any(|y| {
-                    let mut pixel = [0_usize; 4];
-                    unsafe { bitmap.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel[0]), x, y) };
-                    pixel[3] > 240
-                        && pixel[..3]
+        }
+        .unwrap();
+        let graphics = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap).unwrap();
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&graphics));
+        NSAppearance::appearanceNamed(appearance)
+            .unwrap()
+            .performAsCurrentDrawingAppearance(&RcBlock::new(|| {
+                image.drawInRect(NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(width as f64, height as f64),
+                ));
+            }));
+        NSGraphicsContext::restoreGraphicsState_class();
+        bitmap
+    }
+
+    fn has_pixel(
+        bitmap: &NSBitmapImageRep,
+        mut xs: std::ops::Range<isize>,
+        ys: std::ops::Range<isize>,
+        rgb: Option<[u8; 3]>,
+    ) -> bool {
+        xs.any(|x| {
+            ys.clone().any(|y| {
+                let mut pixel = [0_usize; 4];
+                unsafe { bitmap.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel[0]), x, y) };
+                pixel[3] > 220
+                    && rgb.is_none_or(|rgb| {
+                        pixel[..3]
                             .iter()
-                            .zip(expected)
+                            .zip(rgb)
                             .all(|(&actual, expected)| actual.abs_diff(expected.into()) < 16)
-                })
+                    })
             })
-        };
+        })
+    }
+
+    #[test]
+    fn both_layouts_draw_at_retina_scale_in_both_appearances() {
+        use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+
+        let mut presentation = layout_fixture();
+        for (appearance, ink, green, red) in [
+            (
+                unsafe { NSAppearanceNameAqua },
+                [0; 3],
+                [5, 150, 105],
+                [220, 38, 38],
+            ),
+            (
+                unsafe { NSAppearanceNameDarkAqua },
+                [255; 3],
+                [52, 211, 153],
+                [248, 113, 113],
+            ),
+        ] {
+            presentation.layout = TaskbarLayout::Stacked;
+            let stacked = status_image(&presentation);
+            assert!(!stacked.isTemplate());
+            let bitmap = render_at_2x(&stacked, appearance);
+            assert!(has_pixel(&bitmap, 4..40, 1..21, Some([59, 130, 246])));
+            assert!(has_pixel(&bitmap, 50..86, 1..21, Some(ink)));
+            assert!(has_pixel(&bitmap, 4..40, 22..43, Some(ink)), "72");
+            assert!(has_pixel(&bitmap, 50..86, 22..43, Some(ink)), "100");
+            assert!(has_pixel(&bitmap, 96..108, 22..43, Some(green)), "⚡");
+            assert!(has_pixel(&bitmap, 110..140, 22..43, Some(green)), "85");
+            assert!(
+                has_pixel(&bitmap, 142..bitmap.pixelsWide(), 22..43, Some(red)),
+                "20"
+            );
+            assert!(!has_pixel(&bitmap, 0..bitmap.pixelsWide(), 21..22, None));
+
+            presentation.layout = TaskbarLayout::Inline;
+            let inline = status_image(&presentation);
+            assert!(!inline.isTemplate());
+            let bitmap = render_at_2x(&inline, appearance);
+            assert!(has_pixel(&bitmap, 4..30, 0..44, Some([59, 130, 246])));
+            assert!(has_pixel(&bitmap, 84..110, 0..44, Some(ink)));
+            for x in [34, 114, 194, 274] {
+                assert!(has_pixel(&bitmap, x..x + 36, 0..44, None));
+            }
+        }
+    }
+
+    #[test]
+    fn all_inline_device_symbols_support_custom_tint() {
+        use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+
         let mut state = State::demo();
+        state.prefs.taskbar_layout = TaskbarLayout::Inline;
         state.prefs.priority = Priority::Device(state.rows[0].device.id.clone());
         for icon in DeviceIcon::ALL {
             state.prefs.device_appearances.insert(
@@ -692,12 +917,16 @@ mod tests {
             let image = status_image(&MenuBarPresentation::of(&state));
             assert_eq!(image.size(), NSSize::new(77.0, 22.0));
             assert!(!image.isTemplate());
-            let light = render(&image, unsafe { NSAppearanceNameAqua });
-            let dark = render(&image, unsafe { NSAppearanceNameDarkAqua });
-            assert!(symbol_has_ink(&light, 4, [255, 0, 0]), "{icon:?}");
-            assert!(symbol_has_ink(&dark, 4, [255, 0, 0]), "{icon:?}");
-            assert!(symbol_has_ink(&light, 84, [0, 0, 0]));
-            assert!(symbol_has_ink(&dark, 84, [255, 255, 255]));
+            let light = render_at_2x(&image, unsafe { NSAppearanceNameAqua });
+            let dark = render_at_2x(&image, unsafe { NSAppearanceNameDarkAqua });
+            assert!(
+                has_pixel(&light, 4..30, 0..44, Some([255, 0, 0])),
+                "{icon:?}"
+            );
+            assert!(
+                has_pixel(&dark, 4..30, 0..44, Some([255, 0, 0])),
+                "{icon:?}"
+            );
         }
     }
 

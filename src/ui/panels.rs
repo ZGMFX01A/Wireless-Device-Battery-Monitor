@@ -4,7 +4,9 @@
 
 //! Native layout mirrors web_ui/{theme-layout,devices,settings}.css in logical pixels.
 use super::{skin::*, *};
-use crate::model::PROBED_COMPATIBLE_ONLY_ERROR;
+#[cfg(windows)]
+use crate::model::TaskbarPosition;
+use crate::model::{PROBED_COMPATIBLE_ONLY_ERROR, TaskbarLayout};
 use battery_protocol::{Source, codec::KYSONA_SLOT_UNPAIRED};
 #[cfg(target_os = "macos")]
 const INPUT_MONITORING_SETTINGS_URL: &str =
@@ -1017,28 +1019,31 @@ impl Panel {
                     cx,
                 ),
             ));
-            group = group.child(self.group(
-                "taskbar_layout",
+        }
+        group = group.child(self.group(
+            "taskbar_layout",
+            k,
+            true,
+            self.segments(
+                "taskbar-layout",
+                vec![
+                    (
+                        self.t("settings.taskbar_layout.stacked"),
+                        Command::SetTaskbarLayout(TaskbarLayout::Stacked),
+                        p.taskbar_layout == TaskbarLayout::Stacked,
+                    ),
+                    (
+                        self.t("settings.taskbar_layout.inline"),
+                        Command::SetTaskbarLayout(TaskbarLayout::Inline),
+                        p.taskbar_layout == TaskbarLayout::Inline,
+                    ),
+                ],
                 k,
-                true,
-                self.segments(
-                    "taskbar-layout",
-                    vec![
-                        (
-                            self.t("settings.taskbar_layout.stacked"),
-                            Command::SetTaskbarLayout(TaskbarLayout::Stacked),
-                            p.taskbar_layout == TaskbarLayout::Stacked,
-                        ),
-                        (
-                            self.t("settings.taskbar_layout.inline"),
-                            Command::SetTaskbarLayout(TaskbarLayout::Inline),
-                            p.taskbar_layout == TaskbarLayout::Inline,
-                        ),
-                    ],
-                    k,
-                    cx,
-                ),
-            ));
+                cx,
+            ),
+        ));
+        #[cfg(windows)]
+        {
             group = group.child(self.group(
                 "taskbar_backdrop",
                 k,

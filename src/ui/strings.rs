@@ -365,22 +365,46 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.taskbar_position.taskbar_left" => {
             ("任务栏左侧", "Left of taskbar", "Слева на панели")
         }
+        #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.title" => (
             "任务栏电量排列",
             "Taskbar Widget Layout",
             "Макет на панели задач",
         ),
+        #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.subtitle" => (
             "选择图标位于百分比上方（更窄）或图标在左侧",
             "Choose icon above percentage (narrower) or icon on left",
             "Значок над процентом (уже) или значок слева",
         ),
+        #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.stacked" => (
             "图标在上方（更窄）",
             "Icon above (narrower)",
             "Значок сверху (уже)",
         ),
+        #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.inline" => ("图标在左侧", "Icon on left", "Значок слева"),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.title" => {
+            ("菜单栏多设备排列", "Menu Bar Layout", "Вид в строке меню")
+        }
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.subtitle" => (
+            "多台设备固定在菜单栏时，选择紧凑双行或单行横排",
+            "Compact stacked or single-row layout for multiple menu bar devices",
+            "Компактный двухстрочный или строчный вид в строке меню",
+        ),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.stacked" => (
+            "紧凑双行（图标在上）",
+            "Compact Stacked",
+            "Компактно (сверху)",
+        ),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.inline" => {
+            ("单行横排（图标在左）", "Single Row", "В строку (слева)")
+        }
         "settings.taskbar_backdrop.title" => (
             "任务栏文字底框",
             "Taskbar Text Backdrop",
