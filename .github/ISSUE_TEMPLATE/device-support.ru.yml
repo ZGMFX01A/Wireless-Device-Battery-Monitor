@@ -128,21 +128,39 @@ body:
       value: |
         ### Сбор идентификаторов устройства
 
-        Подключите устройство и выведите его из спящего режима, затем выполните всю команду ниже в **Windows PowerShell**. Знать VID/PID заранее не нужно. Команда только читает присутствующие узлы USB, HID и распространённых Bluetooth-устройств; она не отправляет команды чтения заряда или изменения настроек.
+        Команды только читают присутствующие узлы PnP в Windows, **не отправляют команды чтения заряда или изменения настроек** и не требуют знать VID/PID заранее.
+
+        #### Вариант A: USB / приёмник 2,4 ГГц (рекомендуется: автоматическая разница при подключении, только целевое устройство)
+
+        1. Сначала **отключите** USB-приёмник или кабель целевого устройства (остальные устройства отключать не нужно).
+        2. Откройте **Windows PowerShell**, вставьте и выполните всю команду ниже; по запросу **подключите приёмник/кабель обратно**, подождите 3 секунды и нажмите **Enter**:
 
         ```powershell
-        Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
-          Where-Object { $_.PNPDeviceID -match '^(USB|HID|BTHENUM|BTHLEDEVICE|BTHLE)\\' } |
+        & {
+          $q = { Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\' } }
+          $before = @(& $q | Select-Object -ExpandProperty PNPDeviceID)
+          Read-Host "Podklyuchite USB-priemnik ili kabel, podozhdite 3 sekundy i nazhmite Enter"
+          & $q | Where-Object { $before -notcontains $_.PNPDeviceID } |
+            Sort-Object PNPClass, Name, PNPDeviceID |
+            Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
+              @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
+              @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
+        }
+        ```
+
+        #### Вариант B: Bluetooth (устройство должно быть сопряжено, подключено и активно)
+
+        ```powershell
+        Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
+          Where-Object { $_.PNPDeviceID -match '^(BTHENUM|BTHLEDEVICE|BTHLE)\\|^HID\\(\{|.*BTH)' } |
           Sort-Object PNPClass, Name, PNPDeviceID |
           Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
             @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
             @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
         ```
 
-        Для USB / 2,4 ГГц выполните команду **при подключённом приёмнике/кабеле и повторно после его отключения**. Сравните появившиеся или исчезнувшие записи и приложите **все записи целевого устройства**, включая разные интерфейсы `MI_XX` / `COLXX` с одинаковыми VID/PID.
-        Выключение беспроводного устройства обычно не удаляет запись подключённого приёмника. Узлы сопряжения Bluetooth могут сохраняться после отключения; укажите состояние подключения, не определяйте его только по наличию узла.
-
-        Перед публикацией можно скрыть серийный номер или Bluetooth-адрес в последнем сегменте пути экземпляра `PNPDeviceID`. Сохраните поля VID, PID, REV, MI, COL, UP и U в аппаратных идентификаторах.
+        Узлы сопряжения Bluetooth могут сохраняться после отключения; укажите фактическое состояние подключения в настройках Bluetooth Windows, не определяйте его только по наличию узла.
+        Перед публикацией можно скрыть серийный номер или Bluetooth-адрес в последнем сегменте пути экземпляра `PNPDeviceID`. Сохраните поля VID, PID, REV, MI, COL, UP, U и все дочерние интерфейсы того же устройства.
 
   - type: textarea
     id: device-identification

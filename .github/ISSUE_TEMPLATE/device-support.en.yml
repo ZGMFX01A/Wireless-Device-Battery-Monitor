@@ -128,21 +128,39 @@ body:
       value: |
         ### Collect device identification
 
-        Connect and wake the device, then run the entire command below in **Windows PowerShell**. No VID/PID is required. The command only reads currently present USB, HID, and common Bluetooth device nodes; it does not send battery queries or configuration commands.
+        These commands only read currently present Windows PnP device nodes; they **do not send battery queries or configuration commands** and do not require knowing the VID/PID beforehand.
+
+        #### Option A: USB / 2.4 GHz receiver (recommended: automatic plug-in diff, target device only)
+
+        1. **Unplug** the target device's USB receiver or cable first (keep your other peripherals plugged in).
+        2. Open **Windows PowerShell**, paste and run the entire command below; when prompted, **plug the receiver/cable back in**, wait 3 seconds, and press **Enter**:
 
         ```powershell
-        Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
-          Where-Object { $_.PNPDeviceID -match '^(USB|HID|BTHENUM|BTHLEDEVICE|BTHLE)\\' } |
+        & {
+          $q = { Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\' } }
+          $before = @(& $q | Select-Object -ExpandProperty PNPDeviceID)
+          Read-Host "Plug in the target USB receiver or cable, wait 3 seconds, then press Enter"
+          & $q | Where-Object { $before -notcontains $_.PNPDeviceID } |
+            Sort-Object PNPClass, Name, PNPDeviceID |
+            Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
+              @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
+              @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
+        }
+        ```
+
+        #### Option B: Bluetooth (keep the device paired, connected, and awake)
+
+        ```powershell
+        Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
+          Where-Object { $_.PNPDeviceID -match '^(BTHENUM|BTHLEDEVICE|BTHLE)\\|^HID\\(\{|.*BTH)' } |
           Sort-Object PNPClass, Name, PNPDeviceID |
           Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
             @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
             @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
         ```
 
-        For USB / 2.4 GHz devices, run it **with the receiver/cable plugged in and again after unplugging it**. Compare added or removed entries and include **all entries for the target device**, including different `MI_XX` / `COLXX` interfaces sharing the same VID/PID.
-        Turning off the wireless peripheral usually leaves its receiver present. Bluetooth pairing nodes can remain after disconnection; report the connection state rather than inferring it from the presence of a node.
-
-        Before posting publicly, you may redact serial numbers or Bluetooth addresses in the final segment of the `PNPDeviceID` instance path. Preserve VID, PID, REV, MI, COL, UP, and U fields in hardware identifiers.
+        Bluetooth pairing nodes can remain after disconnection; also report the connection state shown in Windows Bluetooth settings rather than inferring it from the presence of a node.
+        Before posting publicly, you may redact serial numbers or Bluetooth addresses in the final segment of the `PNPDeviceID` instance path. Preserve VID, PID, REV, MI, COL, UP, and U fields and all child interfaces for the same device.
 
   - type: textarea
     id: device-identification

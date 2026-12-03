@@ -128,21 +128,39 @@ body:
       value: |
         ### 采集设备识别信息
 
-        连接并唤醒目标设备，在 **Windows PowerShell** 中完整运行下面的命令。无需填写 VID/PID；命令只读取当前存在的 USB、HID 和常见蓝牙设备节点，不发送电量查询或配置命令。
+        命令只读取当前存在的 Windows PnP 设备节点，**不发送电量查询或配置命令**，无需提前知道 VID/PID。
+
+        #### 方式 A：USB / 2.4G 接收器（推荐：自动插拔差集，仅输出目标设备）
+
+        1. 先**拔下**目标设备的 USB 接收器或数据线（保持其他鼠标/键盘不动）。
+        2. 打开 **Windows PowerShell**，完整粘贴运行下面命令；看到提示后**插回**接收器/数据线，等待 3 秒并按 **Enter**：
 
         ```powershell
-        Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
-          Where-Object { $_.PNPDeviceID -match '^(USB|HID|BTHENUM|BTHLEDEVICE|BTHLE)\\' } |
+        & {
+          $q = { Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\' } }
+          $before = @(& $q | Select-Object -ExpandProperty PNPDeviceID)
+          Read-Host "请插入目标设备的 USB 接收器或数据线，等待 3 秒后按 Enter"
+          & $q | Where-Object { $before -notcontains $_.PNPDeviceID } |
+            Sort-Object PNPClass, Name, PNPDeviceID |
+            Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
+              @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
+              @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
+        }
+        ```
+
+        #### 方式 B：蓝牙连接（保持蓝牙已配对、连接并唤醒）
+
+        ```powershell
+        Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
+          Where-Object { $_.PNPDeviceID -match '^(BTHENUM|BTHLEDEVICE|BTHLE)\\|^HID\\(\{|.*BTH)' } |
           Sort-Object PNPClass, Name, PNPDeviceID |
           Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
             @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
             @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
         ```
 
-        USB / 2.4G 设备请在**插入接收器或数据线时、拔出后**各运行一次，对比新增或消失的条目，贴出目标设备的**全部相关条目**，包括同 VID/PID 下不同 `MI_XX` / `COLXX` 的条目。
-        仅关闭无线设备通常不会让仍插着的接收器条目消失。蓝牙设备断开后也可能保留配对节点，请注明连接状态，不要仅靠条目是否存在判断在线。
-
-        公开前可遮盖 `PNPDeviceID` 实例路径末段的序列号或蓝牙地址；请保留硬件标识中的 VID、PID、REV、MI、COL、UP、U 等字段。
+        蓝牙设备断开后也可能保留配对节点，请注明 Windows 蓝牙设置中的连接状态，不要仅靠条目存在判断在线。
+        公开前可遮盖 `PNPDeviceID` 实例路径末段的序列号或蓝牙地址；请保留硬件标识中的 VID、PID、REV、MI、COL、UP、U 等字段及同一设备的所有子接口条目。
 
   - type: textarea
     id: device-identification

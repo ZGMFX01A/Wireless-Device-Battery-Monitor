@@ -27,11 +27,32 @@
 
 ## 通用设备识别命令
 
-连接目标设备并将其唤醒，在 Windows PowerShell 中完整运行以下命令。命令无需预先知道 VID/PID，只读取 Windows 中当前存在的 USB、HID 和常见蓝牙设备节点，不会向外设发送电量查询或配置命令。
+以下命令无需预先知道 VID/PID，只读取 Windows 中当前存在的 PnP 设备节点，不会向外设发送电量查询或配置命令。
+
+### 方式 A：USB / 2.4G 接收器（推荐：自动插拔差集）
+
+先**拔下**目标设备的 USB 接收器或数据线，在 Windows PowerShell 中完整运行以下命令；看到提示后**插回**接收器/数据线，等待 3 秒按 **Enter**，脚本会自动只输出该设备新增的全部条目：
 
 ```powershell
-Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
-  Where-Object { $_.PNPDeviceID -match '^(USB|HID|BTHENUM|BTHLEDEVICE|BTHLE)\\' } |
+& {
+  $q = { Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\' } }
+  $before = @(& $q | Select-Object -ExpandProperty PNPDeviceID)
+  Read-Host "请插入目标设备的 USB 接收器或数据线，等待 3 秒后按 Enter"
+  & $q | Where-Object { $before -notcontains $_.PNPDeviceID } |
+    Sort-Object PNPClass, Name, PNPDeviceID |
+    Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
+      @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
+      @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
+}
+```
+
+### 方式 B：蓝牙连接
+
+保持目标蓝牙设备已配对、连接并唤醒，在 Windows PowerShell 中运行：
+
+```powershell
+Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
+  Where-Object { $_.PNPDeviceID -match '^(BTHENUM|BTHLEDEVICE|BTHLE)\\|^HID\\(\{|.*BTH)' } |
   Sort-Object PNPClass, Name, PNPDeviceID |
   Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
     @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
@@ -54,12 +75,31 @@ Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction
 
 ## 怎样确认哪些条目属于目标设备
 
-1. **USB / 2.4G 接收器**：插入目标接收器或数据线时运行一次，拔出后再运行一次，找出新增或消失的条目。比较时请标明两次的连接状态；如有多个同型号接收器，请一次只改变目标接收器。
-2. **保留全部相关接口**：同一个设备可能同时有 `USB\VID_...` 和多条 `HID\VID_...` 记录；不要只贴第一条，也不要丢掉不同 `MI_XX` / `COLXX` 的条目。仅关闭无线外设，通常不会让仍插着的接收器条目消失。
-3. **蓝牙**：先在 Windows 中配对、连接并唤醒设备，再运行命令。配对节点可能在断开后保留；请同时注明 Windows 蓝牙设置中的连接情况，以及是否能显示电量，不能仅以 PnP 条目存在推断在线。
-4. **提交原文**：将相关条目的文本贴入表单；若命令报错或没有结果，请保留错误原文，并补充“设备管理器 → 目标设备属性 → 详细信息 → 硬件 ID”的内容。不要把空输出当成设备没有协议支持的结论。
+1. **USB / 2.4G 接收器**：直接运行上面的方式 A，插拔时一次只操作目标接收器或数据线，即可自动筛出该设备的全部 `USB\` 与 `HID\` 条目（含全部 `MI_XX` / `COLXX`），无需人工比对。仅关闭无线外设，通常不会让仍插着的接收器条目消失。
+2. **蓝牙**：先在 Windows 中配对、连接并唤醒设备，再运行方式 B。配对节点可能在断开后保留；请同时注明 Windows 蓝牙设置中的连接情况，以及是否能显示电量，不能仅以 PnP 条目存在推断在线。
+3. **提交原文**：将相关条目的文本贴入表单；若命令报错或没有结果，请保留错误原文，并补充“设备管理器 → 目标设备属性 → 详细信息 → 硬件 ID”的内容。不要把空输出当成设备没有协议支持的结论。
 
 公开输出前，可遮盖 `PNPDeviceID` 实例路径末段的序列号或蓝牙地址；请保留硬件标识中的 VID、PID、REV、MI、COL、UP、U 等字段，以及同一设备各接口的对应关系。
+
+## 进阶：只读 HID 诊断模式（二线排障按需使用）
+
+常规新设备提交只需提供上面的识别命令输出即可。仅当设备已接入或已确认 `VID:PID`，但实机仍出现**无法识别、选错接口、电量卡死或需要确认 `HIDP_CAPS` / 真实产品字符串 / 原始收发报文**时，可在退出托盘程序与官方驱动后，直接用主程序自带的 `--diag` 参数采集脱敏报告：
+
+```powershell
+# 1) 纯只读枚举：查看目标 VID:PID 的全部 HID collection、产品字符串及 Input/Output/Feature 报告容量（零写入）
+.\WirelessDeviceBatteryMonitor.exe --diag 0c45:fdfd | Out-Host
+
+# 2) 受控协议跟踪：复用本程序已审计的只读路径采样一次，并记录实际选中的驱动与原始 TX/RX 报文 Hex
+.\WirelessDeviceBatteryMonitor.exe --diag 0c45:fdfd --probe | Out-Host
+
+# 3) 额外监听厂商控制页（仅 UsagePage >= 0xFF00，绝不读取标准键鼠输入）并写入文件（也可改用 | Set-Clipboard）
+.\WirelessDeviceBatteryMonitor.exe --diag 2dc8:5206 --probe --listen 2000 --out diag.txt
+```
+
+安全与脱敏边界：
+- 输出自动剥离设备序列号、Windows 实例路径与本地文件路径；
+- `--probe` 只运行本程序已登记的只读采样链路，不提供任意字节写入；加 `--compat` 可切换为兼容模式；
+- `--listen` 上限 5000 ms，且严格仅监听厂商页（`UsagePage >= 0xFF00`），不触碰键盘按键或鼠标移动接口。
 
 ## 适配中可能遇到的问题
 
@@ -81,11 +121,14 @@ Use the [English device support form](https://github.com/ZGMFX01A/Wireless-Devic
 
 Include the **Compatible mode test result (required)**, exact brand/model and variant, an **official driver download or official web driver URL**, the connection mode, receiver model and paired devices, app/Windows/firmware/driver versions, reproduction steps, and the **accurate battery/charging readings personally observed in the official client/method** (ideally with screenshots). Mark unknown versions and untested cases explicitly.
 
-Run the PowerShell command above with the device connected and awake. It reads current USB, HID, and common Bluetooth PnP nodes without requiring a known VID/PID or sending device protocol commands. It includes devices with Windows errors, rather than filtering them out. `HardwareID` and `CompatibleID` arrays are expanded to avoid hiding entries behind an ellipsis.
+Run Option A (USB / 2.4 GHz automatic plug-in diff) or Option B (Bluetooth) above in Windows PowerShell. Both commands only read current Windows PnP nodes without requiring a known VID/PID or sending device protocol commands, keep devices with Windows errors, and expand `HardwareID` / `CompatibleID` arrays completely.
 
-For USB/2.4 GHz devices, compare results with the receiver/cable plugged in and unplugged. Include **all related USB and HID interfaces**, including different `MI_XX` and `COLXX` entries. Turning off the peripheral alone usually leaves its receiver present. Bluetooth pairing nodes can remain after disconnection; also report the connection and battery status shown by Windows.
+For USB / 2.4 GHz devices, Option A records the current device list while unplugged and prints only the newly added USB and HID interfaces (including all `MI_XX` and `COLXX` entries) after you plug the target receiver/cable back in. Turning off the peripheral alone usually leaves its receiver present. Bluetooth pairing nodes can remain after disconnection; also report the connection and battery status shown by Windows.
 
 Paste text output into the form. If the command fails or returns nothing, include the error and the hardware IDs from Device Manager. Serial numbers or Bluetooth addresses in the final instance-path segment may be redacted; preserve VID/PID/REV/MI/COL/UP/U fields and interface relationships.
+
+For second-line troubleshooting on an already identified `VID:PID` (when `HIDP_CAPS`, product strings, or raw TX/RX frames are needed after exiting the tray app and official utility), the app binary provides a redacted read-only diagnostic CLI:
+`.\WirelessDeviceBatteryMonitor.exe --diag <vid>:<pid> [--probe] [--compat] [--listen <ms>] [--out <file>]` (pipe to `| Out-Host` or `| Set-Clipboard`, or pass `--out`). It never outputs serial numbers or local paths, `--probe` only runs audited read-only routes, and `--listen` is capped at 5000 ms and restricted to vendor-defined collections (`UsagePage >= 0xFF00`).
 
 Compatibility can vary by firmware, receiver, and connection mode. Vendor utilities or web drivers may compete for an interface. Receivers can remain present while peripherals sleep or power off, and some devices report only coarse battery steps or no charging state. Record behavior with the official utility running/exited, during sleep/wake, while connecting/disconnecting a charging cable, and after changing modes; mark untested cases.
 
@@ -102,11 +145,14 @@ These identifiers do **not** include a complete HID report descriptor or battery
 
 Укажите **результат проверки совместимого режима (обязательно)**, производителя, полную модель и её версию, **официальную ссылку на скачивание драйвера или официальный веб-драйвер**, способ подключения, модель приёмника и сопряжённые устройства, версии приложения/Windows/прошивки/драйвера, шаги воспроизведения и **лично проверенные точные показания заряда/зарядки в официальном клиенте** (желательно со скриншотами). Неизвестные версии и непроверенные случаи отмечайте явно.
 
-Выполните приведённую выше команду PowerShell при подключённом устройстве, выведенном из спящего режима. Команда читает присутствующие узлы USB, HID и распространённых Bluetooth-устройств; знать VID/PID заранее не нужно. Она не отправляет команды протокола устройства и не исключает устройства с ошибками Windows. Массивы `HardwareID` и `CompatibleID` разворачиваются полностью, без сокращения многоточием.
+Выполните в Windows PowerShell вариант A (USB / 2,4 ГГц с автоматической разницей при подключении) или вариант B (Bluetooth) выше. Обе команды читают только присутствующие узлы PnP в Windows без знания VID/PID и без отправки команд протокола, сохраняют устройства с ошибками Windows и полностью разворачивают массивы `HardwareID` / `CompatibleID`.
 
-Для USB / 2,4 ГГц сравните вывод с подключённым приёмником/кабелем и после его отключения. Приложите **все связанные интерфейсы USB и HID**, в том числе разные записи `MI_XX` и `COLXX`. Выключение самого беспроводного устройства обычно не удаляет запись приёмника. Узлы сопряжения Bluetooth могут сохраняться после отключения; дополнительно укажите состояние подключения и заряд, показанные Windows.
+Для USB / 2,4 ГГц вариант A запоминает список при отключённом приёмнике/кабеле и после подключения выводит только добавленные интерфейсы USB и HID (включая все `MI_XX` и `COLXX`). Выключение самого беспроводного устройства обычно не удаляет запись приёмника. Узлы сопряжения Bluetooth могут сохраняться после отключения; дополнительно укажите состояние подключения и заряд, показанные Windows.
 
 Вставьте текст вывода в форму. При ошибке или пустом выводе сообщите об этом, приложите текст ошибки и ИД оборудования из диспетчера устройств. В последнем сегменте пути экземпляра можно скрыть серийный номер или Bluetooth-адрес, сохранив поля VID/PID/REV/MI/COL/UP/U и связь между интерфейсами.
+
+Для углублённой диагностики уже известного `VID:PID` (когда нужны `HIDP_CAPS`, строки продукта или сырые кадры TX/RX после выхода из программы и официальной утилиты) используйте встроенный режим без личных данных:
+`.\WirelessDeviceBatteryMonitor.exe --diag <vid>:<pid> [--probe] [--compat] [--listen <ms>] [--out <file>]` (с `| Out-Host`, `| Set-Clipboard` или `--out`). Серийные номера и локальные пути не выводятся, `--probe` запускает только проверенные маршруты чтения, а `--listen` ограничен 5000 мс и только vendor-коллекциями (`UsagePage >= 0xFF00`).
 
 Совместимость зависит от прошивки, приёмника и способа подключения. Утилита производителя или веб-драйвер могут занимать интерфейс связи. Приёмник может оставаться подключённым, когда устройство спит или выключено; некоторые устройства передают заряд крупными шагами либо не сообщают статус зарядки. Опишите поведение при работающей/закрытой официальной утилите, после сна и пробуждения, при подключении/отключении зарядного кабеля и смене способа подключения. Непроверенные случаи отметьте явно.
 

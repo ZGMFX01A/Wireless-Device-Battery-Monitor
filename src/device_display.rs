@@ -150,6 +150,29 @@ pub fn is_lamzu(device: &Descriptor) -> bool {
         )
 }
 
+/// 仅凭既有 ARDOR Fury 精确端点或已确认目录 `ardor:` 模型键显示 Ardor 徽章，
+/// 严禁凭共享方案商 VID（如 `3554`）推断品牌。
+pub fn is_ardor(device: &Descriptor) -> bool {
+    let fury = device.kind == Kind::Mouse && device.id.starts_with("hid:1d57:fa60:");
+    let catalog_model = device.identity.as_ref().is_some_and(|identity| {
+        identity.model_source == Some(battery_protocol::ModelSource::CatalogRule)
+            && identity
+                .model_key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("ardor:"))
+    });
+    fury || catalog_model
+}
+
+/// 计算主面板电量进度条宽度比例（0.0..=1.0），避免原样透传超过 100 的原始电量字节时撑破卡片。
+pub fn battery_meter_fraction(show_percent: bool, pct: u8) -> f32 {
+    if show_percent {
+        f32::from(pct.min(100)) / 100.
+    } else {
+        0.
+    }
+}
+
 /// 默认沿用标准设备图标策略；兼容模式请使用 `device_icon_in_mode`。
 #[cfg(test)]
 pub fn device_icon(device: &Descriptor) -> Option<DeviceIcon> {
@@ -695,5 +718,45 @@ mod tests {
         ] {
             assert!(parse_rgb_color(bad).is_err(), "expected error for {bad:?}");
         }
+    }
+
+    #[test]
+    fn ardor_badge_matches_confirmed_models_without_generalizing_shared_vid() {
+        let mut rukh = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            Some("ardor:3554:f53e"),
+        );
+        rukh.id = "hid:3554:f53e:Mouse:container:1".into();
+        assert!(is_ardor(&rukh));
+
+        let mut fury = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        fury.id = "hid:1d57:fa60:Mouse:container:2".into();
+        assert!(is_ardor(&fury));
+
+        let mut shared_vid = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        shared_vid.id = "hid:3554:f53f:Mouse:container:3".into();
+        assert!(!is_ardor(&shared_vid));
+    }
+
+    #[test]
+    fn battery_meter_fraction_clamps_raw_values_above_100() {
+        assert_eq!(battery_meter_fraction(false, 80), 0.0);
+        assert_eq!(battery_meter_fraction(true, 0), 0.0);
+        assert_eq!(battery_meter_fraction(true, 75), 0.75);
+        assert_eq!(battery_meter_fraction(true, 100), 1.0);
+        assert_eq!(battery_meter_fraction(true, 101), 1.0);
+        assert_eq!(battery_meter_fraction(true, 255), 1.0);
     }
 }
