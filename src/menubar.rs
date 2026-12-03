@@ -165,6 +165,7 @@ pub(crate) struct MenuBarPresentation {
     pub pinned_online: Vec<MenuBarItem>,
     pub primary_percent: Option<u8>,
     pub primary_charging: bool,
+    #[cfg(test)]
     pub tooltip: String,
     pub tooltip_content: TooltipContent,
     pub menu_devices: Vec<String>,
@@ -230,6 +231,7 @@ impl MenuBarPresentation {
             })
             .collect();
         let locale = locale(&state.prefs);
+        #[cfg(test)]
         let tooltip = if menu_devices.is_empty() {
             label(locale, "tray.menu.no_device").into()
         } else {
@@ -240,6 +242,7 @@ impl MenuBarPresentation {
             pinned_online,
             primary_percent,
             primary_charging,
+            #[cfg(test)]
             tooltip,
             tooltip_content,
             menu_devices,

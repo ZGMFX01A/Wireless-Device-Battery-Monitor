@@ -48,14 +48,30 @@ jobs:
           path: mouse-battery
           persist-credentials: false
 
-      - name: Checkout private core macOS branch
+      - name: Checkout latest private core
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
-          ref: feat/macos-support
           path: mouse-battery-core
           token: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
           persist-credentials: false
+
+      - name: Use latest macOS-capable private core head
+        working-directory: mouse-battery-core
+        env:
+          CORE_REPO: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
+          PRIVATE_CORE_ACCESS_TOKEN: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 默认直接使用私有库默认分支（main）最新提交；
+          # 若 main 尚未合入 macOS 后端，则自动拉取 feat/macos-support 最新提交，无需手动维护分支或版本钉选。
+          if [[ ! -f src/macos_iokit.rs ]]; then
+            auth="$(printf 'x-access-token:%s' "$PRIVATE_CORE_ACCESS_TOKEN" | base64 | tr -d '\n')"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --depth 1 "https://github.com/${CORE_REPO}.git" refs/heads/feat/macos-support
+            git checkout --detach FETCH_HEAD
+          fi
+          git log -1 --oneline
 
       - name: Install the repository-pinned toolchain
         working-directory: mouse-battery
