@@ -391,11 +391,25 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Add a translucent pill backdrop for transparent taskbars",
             "Полупрозрачная подложка для прозрачной панели задач",
         ),
+        #[cfg(target_os = "macos")]
+        "toast.taskbar_pinned" => (
+            "已在菜单栏显示",
+            "Shown in menu bar",
+            "Показано в строке меню",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "toast.taskbar_pinned" => (
             "已在任务栏显示",
             "Shown on taskbar",
             "Показано на панели задач",
         ),
+        #[cfg(target_os = "macos")]
+        "toast.taskbar_unpinned" => (
+            "已从菜单栏隐藏",
+            "Hidden from menu bar",
+            "Скрыто из строки меню",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "toast.taskbar_unpinned" => (
             "已从任务栏隐藏",
             "Hidden from taskbar",

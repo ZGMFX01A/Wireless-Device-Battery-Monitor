@@ -6,7 +6,7 @@
 mod device_display;
 mod entry;
 mod host;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod icon;
 mod keyboard;
 #[cfg(target_os = "macos")]

@@ -1,8 +1,10 @@
 //! Bounded battery-state art from the original renderer, not a fallback bitmap font.
 //! Decode only the selected compressed image. The other states stay file-backed.
 use crate::model::Style;
+#[cfg(windows)]
 use tray_icon::Icon;
 
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::POINT,
     Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
@@ -12,7 +14,7 @@ use windows_sys::Win32::{
 const FILE: &[u8] = include_bytes!("../assets/tray.pages");
 const SIZES: [u32; 8] = [32, 40, 48, 56, 64, 80, 96, 128];
 const N: usize = 16 * 8 * 7;
-fn decode(
+pub(crate) fn decode_rgba(
     value: Option<u8>,
     charging: bool,
     style: &Style,
@@ -55,16 +57,19 @@ fn decode(
         .into_raw();
     Ok((rgba, n))
 }
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Appearance {
     pub dark: bool,
     pub size: u32,
 }
+#[cfg(windows)]
 fn dark_taskbar(mut reg: impl FnMut(&str) -> Option<u32>) -> bool {
     reg("SystemUsesLightTheme")
         .or_else(|| reg("AppsUseLightTheme"))
         .is_none_or(|v| v == 0)
 }
+#[cfg(windows)]
 pub fn appearance() -> Appearance {
     let key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
         .encode_utf16()
@@ -101,13 +106,14 @@ pub fn appearance() -> Appearance {
         size: (dx * 32 + 48) / 96,
     }
 }
+#[cfg(windows)]
 pub fn draw(
     value: Option<u8>,
     charging: bool,
     style: &Style,
     a: Appearance,
 ) -> Result<Icon, String> {
-    let (buf, n) = decode(value, charging, style, a.dark, a.size)?;
+    let (buf, n) = decode_rgba(value, charging, style, a.dark, a.size)?;
     Icon::from_rgba(buf, n, n).map_err(|e| e.to_string())
 }
 #[cfg(test)]
@@ -131,7 +137,7 @@ mod tests {
                 for c in [true, false] {
                     for v in [None, Some(0), Some(19), Some(20), Some(50), Some(100)] {
                         for n in SIZES {
-                            let (px, w) = decode(v, c, &s, d, n).unwrap();
+                            let (px, w) = decode_rgba(v, c, &s, d, n).unwrap();
                             assert_eq!(w, n);
                             assert!(px.chunks_exact(4).any(|v| v[3] > 0));
                         }
@@ -139,11 +145,11 @@ mod tests {
                 }
             }
         }
-        assert!(decode(Some(101), false, &Style::Number, true, 32).is_err())
+        assert!(decode_rgba(Some(101), false, &Style::Number, true, 32).is_err())
     }
 }
 
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod audit_theme {
     use super::*;
     #[test]

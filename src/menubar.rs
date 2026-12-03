@@ -5,6 +5,7 @@
 #![cfg(target_os = "macos")]
 
 use crate::{
+    device_display::DeviceIcon,
     model::{State, Style},
     view::{
         locale,
@@ -13,21 +14,43 @@ use crate::{
 };
 use async_channel::Sender;
 use battery_protocol::Charge;
+use block2::RcBlock;
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, Weak},
+    runtime::Bool,
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSEventMask, NSEventType, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
+    NSAppearance, NSApplication, NSBitmapFormat, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace,
+    NSEventMask, NSEventType, NSFontWeightMedium, NSImage, NSImageCacheMode,
+    NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSObject, NSString};
+use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
 use std::cell::{Cell, RefCell};
 
+const MAX_MENUBAR_ITEMS: usize = 4;
+const BAR_HEIGHT: f64 = 22.0;
+const BATTERY_SIZE: f64 = 18.0;
+const DEVICE_WIDTH: f64 = 13.0;
+const ICON_GAP: f64 = 2.0;
+const ITEM_WIDTH: f64 = DEVICE_WIDTH + ICON_GAP + BATTERY_SIZE;
+const ITEM_SPACING: f64 = 7.0;
+const STRIP_PADDING: f64 = 2.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuBarItem {
+    pub icon: DeviceIcon,
+    pub icon_color: Option<u32>,
+    pub percent: Option<u8>,
+    pub charging: bool,
+}
+
 pub(crate) struct MenuBarPresentation {
-    pub title: String,
-    pub symbol_name: &'static str,
+    pub pinned_online: Vec<MenuBarItem>,
+    pub primary_percent: Option<u8>,
+    pub primary_charging: bool,
     pub tooltip: String,
     pub menu_devices: Vec<String>,
     pub locale: Locale,
@@ -36,30 +59,35 @@ pub(crate) struct MenuBarPresentation {
 
 impl MenuBarPresentation {
     pub(crate) fn of(state: &State) -> Self {
-        let visible = |r: &crate::model::Row| state.prefs.taskbar_pinned(&r.device.id);
-        let rows = || state.rows.iter().filter(|r| visible(r));
+        let pinned = |row: &crate::model::Row| state.prefs.taskbar_pinned(&row.device.id);
+        let rows = || state.rows.iter().filter(|row| pinned(row));
+        let pinned_online: Vec<_> = rows()
+            .filter(|row| state.prefs.bound(&row.device) && row.error.is_none())
+            .filter_map(|row| {
+                let battery = row.battery?;
+                Some(MenuBarItem {
+                    icon: state
+                        .prefs
+                        .device_icon(&row.device)
+                        .unwrap_or(DeviceIcon::Mouse),
+                    icon_color: state.prefs.device_icon_color(&row.device),
+                    percent: battery.percentage(),
+                    charging: battery.charge == Charge::Charging,
+                })
+            })
+            .take(MAX_MENUBAR_ITEMS)
+            .collect();
         let primary = state
             .selected()
-            .filter(|r| visible(r))
-            .or_else(|| rows().find(|r| r.battery.is_some()))
-            .or_else(|| rows().next());
-        let reading = primary.and_then(|r| r.battery);
-        let percentage = reading.and_then(|b| b.percentage());
-        let charging = reading.is_some_and(|b| b.charge == Charge::Charging);
-        let title = match (charging, percentage) {
-            (true, Some(pct)) if state.prefs.style != Style::Circle => format!("⚡{pct}%"),
-            (_, Some(pct)) => format!("{pct}%"),
-            (true, None) => "⚡".into(),
-            (false, None) => String::new(),
-        };
-        let symbol_name = match (charging, percentage) {
-            (true, _) => "battery.100percent.bolt",
-            (_, Some(88..)) => "battery.100percent",
-            (_, Some(63..)) => "battery.75percent",
-            (_, Some(38..)) => "battery.50percent",
-            (_, Some(13..)) => "battery.25percent",
-            _ => "battery.0percent",
-        };
+            .filter(|row| pinned(row))
+            .and_then(|row| row.battery)
+            .map(|battery| (battery.percentage(), battery.charge == Charge::Charging))
+            .or_else(|| {
+                pinned_online
+                    .first()
+                    .map(|item| (item.percent, item.charging))
+            });
+        let (primary_percent, primary_charging) = primary.unwrap_or_default();
         let menu_devices: Vec<_> = rows()
             .map(|r| {
                 let name = state.row_name(r);
@@ -76,14 +104,145 @@ impl MenuBarPresentation {
             menu_devices.join("\n")
         };
         Self {
-            title,
-            symbol_name,
+            pinned_online,
+            primary_percent,
+            primary_charging,
             tooltip,
             menu_devices,
             locale,
             style: state.prefs.style.clone(),
         }
     }
+}
+
+fn draw_battery(percent: Option<u8>, charging: bool, style: &Style, dark: bool, rect: NSRect) {
+    let Ok((rgba, size)) = crate::icon::decode_rgba(percent, charging, style, dark, 64) else {
+        return;
+    };
+    let size = size as isize;
+    // Passing null planes lets AppKit allocate and own the RGBA storage.
+    let bitmap = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            size,
+            size,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            NSBitmapFormat::AlphaNonpremultiplied,
+            size * 4,
+            32,
+        )
+    };
+    if let Some(bitmap) = bitmap {
+        let pixels = bitmap.bitmapData();
+        if !pixels.is_null() {
+            // The packed bitmap has exactly the dimensions and stride of the decoded RGBA.
+            unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), pixels, rgba.len()) };
+            bitmap.drawInRect(rect);
+        }
+    }
+}
+
+fn draw_device_symbol(item: &MenuBarItem, dark: bool, x: f64, center_y: f64) {
+    let name = match item.icon {
+        DeviceIcon::Mouse => "computermouse",
+        DeviceIcon::Keyboard => "keyboard",
+        DeviceIcon::Headset => "headphones",
+        DeviceIcon::Gamepad => "gamecontroller",
+        DeviceIcon::Bluetooth => "dot.radiowaves.left.and.right",
+        DeviceIcon::Receiver24g => "antenna.radiowaves.left.and.right",
+    };
+    let Some(symbol) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        None,
+    ) else {
+        return;
+    };
+    let color = match item.icon_color {
+        Some(rgb) => NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from((rgb >> 16) & 0xff) / 255.0,
+            f64::from((rgb >> 8) & 0xff) / 255.0,
+            f64::from(rgb & 0xff) / 255.0,
+            1.0,
+        ),
+        None if dark => NSColor::whiteColor(),
+        None => NSColor::blackColor(),
+    };
+    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, unsafe {
+        NSFontWeightMedium
+    });
+    let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(
+        &[&*color; 3],
+    ));
+    let config = size.configurationByApplyingConfiguration(&palette);
+    let Some(symbol) = symbol.imageWithSymbolConfiguration(&config) else {
+        return;
+    };
+    let size = symbol.size();
+    let scale = (DEVICE_WIDTH / size.width).min(1.0);
+    let size = NSSize::new(size.width * scale, size.height * scale);
+    let origin = NSPoint::new(
+        x + (DEVICE_WIDTH - size.width) / 2.0,
+        center_y - size.height / 2.0,
+    );
+    symbol.drawInRect(NSRect::new(origin, size));
+}
+
+fn status_image(presentation: &MenuBarPresentation) -> Retained<NSImage> {
+    let items = presentation.pinned_online.clone();
+    let style = presentation.style.clone();
+    let (percent, charging) = items.first().map_or(
+        (presentation.primary_percent, presentation.primary_charging),
+        |item| (item.percent, item.charging),
+    );
+    let width = match items.len() {
+        0 | 1 => BAR_HEIGHT,
+        len => 2.0 * STRIP_PADDING + len as f64 * ITEM_WIDTH + (len - 1) as f64 * ITEM_SPACING,
+    };
+    let handler = RcBlock::new(move |rect: NSRect| {
+        let dark = NSAppearance::currentDrawingAppearance()
+            .name()
+            .to_string()
+            .contains("Dark");
+        let center_y = rect.origin.y + rect.size.height / 2.0;
+        let battery_rect = |x| {
+            NSRect::new(
+                NSPoint::new(x, center_y - BATTERY_SIZE / 2.0),
+                NSSize::new(BATTERY_SIZE, BATTERY_SIZE),
+            )
+        };
+        if items.len() <= 1 {
+            let x = rect.origin.x + (rect.size.width - BATTERY_SIZE) / 2.0;
+            draw_battery(percent, charging, &style, dark, battery_rect(x));
+        } else {
+            let mut x = rect.origin.x + STRIP_PADDING;
+            for item in &items {
+                draw_device_symbol(item, dark, x, center_y);
+                draw_battery(
+                    item.percent,
+                    item.charging,
+                    &style,
+                    dark,
+                    battery_rect(x + DEVICE_WIDTH + ICON_GAP),
+                );
+                x += ITEM_WIDTH + ITEM_SPACING;
+            }
+        }
+        Bool::YES
+    });
+    let image = NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(width, BAR_HEIGHT),
+        false,
+        &handler,
+    );
+    // Draw in the current appearance and display context instead of reusing a rasterized image.
+    image.setCacheMode(NSImageCacheMode::Never);
+    image.setTemplate(false);
+    image
 }
 
 pub(crate) enum MenuAction {
@@ -249,20 +408,9 @@ impl MenuBar {
     pub(crate) fn update(&self, state: &State) {
         let p = MenuBarPresentation::of(state);
         if let Some(button) = self.item.button(self.handler.mtm()) {
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(p.symbol_name),
-                None,
-            );
-            if let Some(image) = &image {
-                image.setTemplate(true);
-            }
-            button.setImage(image.as_deref());
-            // NSImageLeft keeps both the SF Symbol and the percentage visible.
-            const IMAGE_LEFT: usize = 2;
-            unsafe {
-                let _: () = msg_send![&button, setImagePosition: IMAGE_LEFT];
-            }
-            button.setTitle(&NSString::from_str(&p.title));
+            let image = status_image(&p);
+            button.setImage(Some(&image));
+            button.setTitle(&NSString::from_str(""));
             button.setToolTip(Some(&NSString::from_str(&p.tooltip)));
         }
         self.handler.ivars().presentation.replace(p);
@@ -278,15 +426,29 @@ impl Drop for MenuBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Language;
+    use crate::model::{Command, DeviceAppearance, Language};
 
     #[test]
     fn empty_state() {
-        let p = MenuBarPresentation::of(&State::default());
-        assert!(p.title.is_empty());
-        assert_eq!(p.symbol_name, "battery.0percent");
-        assert!(p.menu_devices.is_empty());
-        assert_eq!(p.tooltip, label(p.locale, "tray.menu.no_device"));
+        for style in [
+            Style::Capsule,
+            Style::Vertical,
+            Style::Number,
+            Style::Circle,
+        ] {
+            let mut state = State::default();
+            state.prefs.style = style.clone();
+            let p = MenuBarPresentation::of(&state);
+            assert!(p.pinned_online.is_empty());
+            assert_eq!(p.primary_percent, None);
+            assert!(!p.primary_charging);
+            assert!(p.menu_devices.is_empty());
+            assert_eq!(p.tooltip, label(p.locale, "tray.menu.no_device"));
+            assert_eq!(p.style, style);
+            for dark in [false, true] {
+                assert!(crate::icon::decode_rgba(None, false, &p.style, dark, 64).is_ok());
+            }
+        }
     }
 
     fn one_device() -> State {
@@ -303,8 +465,11 @@ mod tests {
         battery.display = 64;
         battery.percentage_known = true;
         let p = MenuBarPresentation::of(&state);
-        assert_eq!(p.title, "64%");
-        assert_eq!(p.symbol_name, "battery.75percent");
+        assert_eq!(p.primary_percent, Some(64));
+        assert!(!p.primary_charging);
+        assert_eq!(p.pinned_online.len(), 1);
+        assert_eq!(p.pinned_online[0].percent, Some(64));
+        assert!(!p.pinned_online[0].charging);
         assert_eq!(
             p.tooltip,
             format!("{} · 64%", state.row_name(&state.rows[0]))
@@ -318,8 +483,11 @@ mod tests {
         battery.charge = Charge::Charging;
         battery.percentage_known = false;
         let p = MenuBarPresentation::of(&state);
-        assert_eq!(p.title, "⚡");
-        assert_eq!(p.symbol_name, "battery.100percent.bolt");
+        assert_eq!(p.primary_percent, None);
+        assert!(p.primary_charging);
+        assert_eq!(p.pinned_online.len(), 1);
+        assert_eq!(p.pinned_online[0].percent, None);
+        assert!(p.pinned_online[0].charging);
         assert_eq!(p.tooltip, state.row_name(&state.rows[0]));
     }
 
@@ -332,10 +500,157 @@ mod tests {
         let p = MenuBarPresentation::of(&state);
         assert_eq!(p.menu_devices, std::slice::from_ref(&p.tooltip));
         assert!(p.tooltip.starts_with(&state.row_name(row)));
-        assert!(
-            p.title
-                .ends_with(&format!("{}%", row.battery.unwrap().percentage().unwrap()))
+        assert_eq!(p.primary_percent, row.battery.unwrap().percentage());
+
+        state
+            .prefs
+            .taskbar_hidden_devices
+            .insert(row.device.id.clone());
+        let p = MenuBarPresentation::of(&state);
+        assert!(p.pinned_online.is_empty());
+        assert_eq!(p.primary_percent, None);
+        assert!(!p.primary_charging);
+    }
+
+    #[test]
+    fn multiple_pinned_devices_keep_row_order_and_custom_appearance() {
+        let mut state = State::demo();
+        let first_id = state.rows[0].device.id.clone();
+        state.prefs.device_appearances.insert(
+            first_id.clone(),
+            DeviceAppearance {
+                icon: Some(DeviceIcon::Gamepad),
+                color: Some(0x3b82f6),
+            },
         );
+        for percent in [10, 20, 30, 40] {
+            let mut row = state.rows[0].clone();
+            row.device.id = format!("demo:mouse-{percent}");
+            row.battery.as_mut().unwrap().display = percent;
+            state.rows.push(row);
+        }
+        state.rows[5].error = Some("offline".into());
+        let p = MenuBarPresentation::of(&state);
+        assert_eq!(p.pinned_online.len(), MAX_MENUBAR_ITEMS);
+        assert_eq!(
+            p.pinned_online
+                .iter()
+                .map(|item| item.percent)
+                .collect::<Vec<_>>(),
+            [Some(72), Some(35), Some(10), Some(20)]
+        );
+        assert_eq!(
+            p.pinned_online[0],
+            MenuBarItem {
+                icon: DeviceIcon::Gamepad,
+                icon_color: Some(0x3b82f6),
+                percent: Some(72),
+                charging: false,
+            }
+        );
+        assert_eq!(p.pinned_online[1].icon, DeviceIcon::Keyboard);
+        assert!(p.pinned_online[1].charging);
+        assert_eq!(p.menu_devices.len(), 6);
+        assert_eq!(p.tooltip, p.menu_devices.join("\n"));
+
+        assert!(
+            state
+                .prefs
+                .change(&Command::ToggleTaskbarDevice(first_id), &state.candidates,)
+        );
+        let p = MenuBarPresentation::of(&state);
+        assert_eq!(
+            p.pinned_online
+                .iter()
+                .map(|item| item.percent)
+                .collect::<Vec<_>>(),
+            [Some(35), Some(10), Some(20), Some(30)]
+        );
+        assert_eq!(p.menu_devices.len(), 5);
+
+        state.prefs.keyboard = None;
+        state.rows[2].battery = None;
+        let p = MenuBarPresentation::of(&state);
+        assert_eq!(
+            p.pinned_online
+                .iter()
+                .map(|item| item.percent)
+                .collect::<Vec<_>>(),
+            [Some(20), Some(30)]
+        );
+    }
+
+    #[test]
+    fn status_image_draws_at_retina_scale_in_both_appearances() {
+        use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSGraphicsContext};
+
+        let render = |image: &NSImage, appearance: &NSString| {
+            let size = image.size();
+            let width = (2.0 * size.width) as isize;
+            let height = (2.0 * size.height) as isize;
+            let bitmap = unsafe {
+                NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                    NSBitmapImageRep::alloc(),
+                    std::ptr::null_mut(),
+                    width,
+                    height,
+                    8,
+                    4,
+                    true,
+                    false,
+                    NSDeviceRGBColorSpace,
+                    width * 4,
+                    32,
+                )
+            }
+            .unwrap();
+            let graphics = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap).unwrap();
+            NSGraphicsContext::saveGraphicsState_class();
+            NSGraphicsContext::setCurrentContext(Some(&graphics));
+            NSAppearance::appearanceNamed(appearance)
+                .unwrap()
+                .performAsCurrentDrawingAppearance(&RcBlock::new(|| {
+                    image.drawInRect(NSRect::new(
+                        NSPoint::new(0.0, 0.0),
+                        NSSize::new(width as f64, height as f64),
+                    ));
+                }));
+            NSGraphicsContext::restoreGraphicsState_class();
+            bitmap
+        };
+        // Sample only the device symbol columns, before the neighboring battery artwork.
+        let symbol_has_ink = |bitmap: &NSBitmapImageRep, start: isize, expected: [u8; 3]| {
+            (start..start + 26).any(|x| {
+                (0..44).any(|y| {
+                    let mut pixel = [0_usize; 4];
+                    unsafe { bitmap.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel[0]), x, y) };
+                    pixel[3] > 240
+                        && pixel[..3]
+                            .iter()
+                            .zip(expected)
+                            .all(|(&actual, expected)| actual.abs_diff(expected.into()) < 16)
+                })
+            })
+        };
+        let mut state = State::demo();
+        for icon in DeviceIcon::ALL {
+            state.prefs.device_appearances.insert(
+                state.rows[0].device.id.clone(),
+                DeviceAppearance {
+                    icon: Some(icon),
+                    color: Some(0xff0000),
+                },
+            );
+            let image = status_image(&MenuBarPresentation::of(&state));
+            assert_eq!(image.size(), NSSize::new(77.0, 22.0));
+            assert!(!image.isTemplate());
+            let light = render(&image, unsafe { NSAppearanceNameAqua });
+            let dark = render(&image, unsafe { NSAppearanceNameDarkAqua });
+            assert!(symbol_has_ink(&light, 4, [255, 0, 0]), "{icon:?}");
+            assert!(symbol_has_ink(&dark, 4, [255, 0, 0]), "{icon:?}");
+            assert!(symbol_has_ink(&light, 84, [0, 0, 0]));
+            assert!(symbol_has_ink(&dark, 84, [255, 255, 255]));
+        }
     }
 
     #[test]

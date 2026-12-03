@@ -947,62 +947,65 @@ impl Panel {
             );
         }
         group = group.child(self.group("tray_priority", k, false, chooser));
-        group = group.child(self.group(
-            "taskbar_position",
-            k,
-            true,
-            self.segments(
-                "taskbar-position",
-                vec![
-                    (
-                        self.t("settings.taskbar_position.tray_left"),
-                        Command::SetTaskbarPosition(TaskbarPosition::TrayLeft),
-                        p.taskbar_position == TaskbarPosition::TrayLeft,
-                    ),
-                    (
-                        self.t("settings.taskbar_position.taskbar_left"),
-                        Command::SetTaskbarPosition(TaskbarPosition::TaskbarLeft),
-                        p.taskbar_position == TaskbarPosition::TaskbarLeft,
-                    ),
-                ],
+        #[cfg(windows)]
+        {
+            group = group.child(self.group(
+                "taskbar_position",
                 k,
-                cx,
-            ),
-        ));
-        group = group.child(self.group(
-            "taskbar_layout",
-            k,
-            true,
-            self.segments(
-                "taskbar-layout",
-                vec![
-                    (
-                        self.t("settings.taskbar_layout.stacked"),
-                        Command::SetTaskbarLayout(TaskbarLayout::Stacked),
-                        p.taskbar_layout == TaskbarLayout::Stacked,
-                    ),
-                    (
-                        self.t("settings.taskbar_layout.inline"),
-                        Command::SetTaskbarLayout(TaskbarLayout::Inline),
-                        p.taskbar_layout == TaskbarLayout::Inline,
-                    ),
-                ],
+                true,
+                self.segments(
+                    "taskbar-position",
+                    vec![
+                        (
+                            self.t("settings.taskbar_position.tray_left"),
+                            Command::SetTaskbarPosition(TaskbarPosition::TrayLeft),
+                            p.taskbar_position == TaskbarPosition::TrayLeft,
+                        ),
+                        (
+                            self.t("settings.taskbar_position.taskbar_left"),
+                            Command::SetTaskbarPosition(TaskbarPosition::TaskbarLeft),
+                            p.taskbar_position == TaskbarPosition::TaskbarLeft,
+                        ),
+                    ],
+                    k,
+                    cx,
+                ),
+            ));
+            group = group.child(self.group(
+                "taskbar_layout",
                 k,
-                cx,
-            ),
-        ));
-        group = group.child(self.group(
-            "taskbar_backdrop",
-            k,
-            false,
-            self.switch(
-                "taskbar-backdrop",
-                p.taskbar_backdrop,
-                Some(Command::SetTaskbarBackdrop(!p.taskbar_backdrop)),
+                true,
+                self.segments(
+                    "taskbar-layout",
+                    vec![
+                        (
+                            self.t("settings.taskbar_layout.stacked"),
+                            Command::SetTaskbarLayout(TaskbarLayout::Stacked),
+                            p.taskbar_layout == TaskbarLayout::Stacked,
+                        ),
+                        (
+                            self.t("settings.taskbar_layout.inline"),
+                            Command::SetTaskbarLayout(TaskbarLayout::Inline),
+                            p.taskbar_layout == TaskbarLayout::Inline,
+                        ),
+                    ],
+                    k,
+                    cx,
+                ),
+            ));
+            group = group.child(self.group(
+                "taskbar_backdrop",
                 k,
-                cx,
-            ),
-        ));
+                false,
+                self.switch(
+                    "taskbar-backdrop",
+                    p.taskbar_backdrop,
+                    Some(Command::SetTaskbarBackdrop(!p.taskbar_backdrop)),
+                    k,
+                    cx,
+                ),
+            ));
+        }
         let low = [0, 10, 20, 30];
         group = group.child(
             self.group(
