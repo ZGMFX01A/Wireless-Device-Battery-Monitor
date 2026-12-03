@@ -59,6 +59,8 @@ pub enum Priority {
     Audio,
     /// 始终展示电量最低的在线设备。
     Lowest,
+    #[cfg(target_os = "macos")]
+    Device(String),
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum Style {
@@ -1110,6 +1112,17 @@ impl State {
         self.finish(j, res)
     }
     pub fn selected(&self) -> Option<&Row> {
+        #[cfg(target_os = "macos")]
+        if let Priority::Device(id) = &self.prefs.priority
+            && let Some(row) = self.rows.iter().find(|row| {
+                row.device.id == *id
+                    && self.prefs.bound(&row.device)
+                    && row.battery.is_some()
+                    && row.error.is_none()
+            })
+        {
+            return Some(row);
+        }
         self.rows
             .iter()
             .filter(|r| {
@@ -1119,6 +1132,8 @@ impl State {
             })
             .min_by_key(|r| {
                 let rank = match self.prefs.priority {
+                    #[cfg(target_os = "macos")]
+                    Priority::Device(_) => 0,
                     Priority::Lowest => 0,
                     Priority::Mouse => match r.device.kind {
                         Kind::Mouse => 0,
@@ -1347,6 +1362,8 @@ impl Prefs {
                     Priority::Bluetooth => Priority::Audio,
                     Priority::Audio => Priority::Lowest,
                     Priority::Lowest => Priority::Mouse,
+                    #[cfg(target_os = "macos")]
+                    Priority::Device(_) => Priority::Mouse,
                 }
             }
             Command::Bind(id) => {

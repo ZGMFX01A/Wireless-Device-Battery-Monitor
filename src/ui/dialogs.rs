@@ -825,9 +825,15 @@ impl Panel {
                     Status::Ready(v) => {
                         sub = format!("v{v}");
                         body = body.child(txt(self.t("update.verified"), 12., k.text()));
+                        #[cfg(target_os = "macos")]
+                        let (action, key, command) =
+                            ("open-update", "update.open_finder", Command::OpenUpdate);
+                        #[cfg(not(target_os = "macos"))]
+                        let (action, key, command) =
+                            ("install", "update.install_restart", Command::InstallUpdate);
                         footer = footer.child(close(self.t("update.later"))).child(
-                            footbtn("install", self.t("update.install_restart"), true, k).on_click(
-                                cx.listener(|s, _, _, cx| s.issue(Command::InstallUpdate, cx)),
+                            footbtn(action, self.t(key), true, k).on_click(
+                                cx.listener(move |s, _, _, cx| s.issue(command.clone(), cx)),
                             ),
                         )
                     }

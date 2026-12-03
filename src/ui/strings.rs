@@ -442,6 +442,13 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.auto_update.title" => {
             ("自动检查更新", "Auto Update Check", "Проверка обновлений")
         }
+        #[cfg(target_os = "macos")]
+        "settings.auto_update.subtitle" => (
+            "自动检查并下载更新，以便手动安装",
+            "Automatically check for and download updates for manual installation",
+            "Автоматически проверять и скачивать обновления для ручной установки",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "settings.auto_update.subtitle" => (
             "启动时自动检测新版本并静默升级",
             "Automatically check updates at startup",
@@ -457,7 +464,17 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Notify and show release notes after an update",
             "Показывать список изменений после обновления",
         ),
+        #[cfg(target_os = "macos")]
+        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с macOS"),
+        #[cfg(target_os = "macos")]
+        "settings.autostart.subtitle" => (
+            "开机后在后台静默运行",
+            "Run quietly in background on macOS startup",
+            "Тихо работать в фоне после запуска macOS",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с Windows"),
+        #[cfg(not(target_os = "macos"))]
         "settings.autostart.subtitle" => (
             "开机后在后台静默运行",
             "Run quietly in background on Windows startup",
@@ -548,11 +565,43 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Supports standard BLE Battery Service (0x180F) & Classic Headsets",
             "Поддерживаются стандартная служба батареи BLE (0x180F) и классические гарнитуры",
         ),
+        #[cfg(target_os = "macos")]
+        "bluetooth.dialog.loading" => (
+            "正在读取 macOS 已配对蓝牙设备...",
+            "Reading paired Bluetooth devices...",
+            "Чтение сопряжённых Bluetooth-устройств...",
+        ),
+        #[cfg(target_os = "macos")]
+        "bluetooth.dialog.empty" => (
+            "未发现已配对蓝牙设备（请先在系统设置 → 蓝牙中配对）",
+            "No paired Bluetooth devices found (pair in System Settings → Bluetooth first)",
+            "Сопряжённые Bluetooth-устройства не найдены (сначала выполните сопряжение в Системных настройках → Bluetooth)",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.title" => (
+            "需要蓝牙权限",
+            "Bluetooth permission required",
+            "Требуется доступ к Bluetooth",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.body" => (
+            "请在系统设置中允许此应用访问蓝牙，以读取蓝牙设备电量。",
+            "Allow this app to access Bluetooth in System Settings to read device battery levels.",
+            "Разрешите приложению доступ к Bluetooth в Системных настройках, чтобы получать уровень заряда устройств.",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.open" => (
+            "打开蓝牙隐私设置",
+            "Open Bluetooth Privacy Settings",
+            "Открыть настройки доступа к Bluetooth",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "bluetooth.dialog.loading" => (
             "正在读取 Windows 已配对蓝牙设备...",
             "Reading paired Bluetooth devices...",
             "Чтение сопряжённых Bluetooth-устройств...",
         ),
+        #[cfg(not(target_os = "macos"))]
         "bluetooth.dialog.empty" => (
             "未发现已配对蓝牙设备（请先在 Windows 设置中配对蓝牙）",
             "No paired Bluetooth devices found (pair in Windows Settings first)",
@@ -849,6 +898,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Signature and file verified",
             "Подпись и файл проверены",
         ),
+        #[cfg(target_os = "macos")]
+        "update.open_finder" => ("在访达中打开", "Show in Finder", "Показать в Finder"),
+        #[cfg(not(target_os = "macos"))]
         "update.install_restart" => (
             "安装并重启",
             "Install & restart",
@@ -940,7 +992,15 @@ mod tests {
             .next()
             .unwrap();
         let mut count = 0;
-        for line in dictionary.lines() {
+        let previous = std::iter::once("").chain(dictionary.lines());
+        for (attribute, line) in previous.zip(dictionary.lines()) {
+            if (cfg!(target_os = "macos")
+                && attribute.trim() == r#"#[cfg(not(target_os = "macos"))]"#)
+                || (!cfg!(target_os = "macos")
+                    && attribute.trim() == r#"#[cfg(target_os = "macos")]"#)
+            {
+                continue;
+            }
             if let Some(line) = line.trim().strip_prefix('"')
                 && let Some((key, rest)) = line.split_once('"')
             {

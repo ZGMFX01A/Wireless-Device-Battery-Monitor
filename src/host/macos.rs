@@ -10,17 +10,17 @@ use crate::{
     model::{Command, InstalledReleaseNotes, Mode, Notice, Prefs, State},
     service::{Service, Signals},
     update::{
-        self, Failure, Status, Updates,
+        self, Updates,
         schedule::{Action, Schedule},
     },
     view::{HostedPanel, locale, strings::label},
 };
 use battery_protocol::Charge;
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::{
-    MainThreadMarker, msg_send,
+    ClassType, MainThreadMarker, Message, define_class, extern_protocol, msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::{AnyClass, AnyObject, Bool},
+    runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol},
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSWorkspace, NSWorkspaceDidWakeNotification,
@@ -311,37 +311,48 @@ impl Drop for PowerObserver {
     }
 }
 
+extern_protocol!(
+    /// # Safety
+    /// Implementors must use the UserNotifications delegate method signatures.
+    #[allow(clippy::missing_safety_doc)]
+    unsafe trait UNUserNotificationCenterDelegate: NSObjectProtocol {}
+);
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "WDBMNotificationDelegate"]
+    struct NotificationDelegate;
+
+    unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn will_present(
+            &self,
+            _center: &AnyObject,
+            _notification: &AnyObject,
+            completion: &Block<dyn Fn(usize)>,
+        ) {
+            // UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound.
+            completion.call((0x10 | 0x02,));
+        }
+    }
+);
+
+#[derive(Clone, Copy)]
 enum NotificationAccess {
     Unrequested,
-    Pending(Vec<(String, String)>),
+    Pending,
     Granted,
     Denied,
 }
 
 static NOTIFICATION_ACCESS: Mutex<NotificationAccess> = Mutex::new(NotificationAccess::Unrequested);
 
-fn notification_center() -> Option<Retained<AnyObject>> {
-    let class = AnyClass::get(c"UNUserNotificationCenter")?;
-    unsafe { msg_send![class, currentNotificationCenter] }
-}
-
-fn post_low_battery_notification(title: &str, body: &str) {
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
-        return;
-    }
-    let mut access = NOTIFICATION_ACCESS.lock().unwrap();
-    match &mut *access {
-        NotificationAccess::Granted => {
-            drop(access);
-            deliver_notification(title, body);
-            return;
-        }
-        NotificationAccess::Pending(queue) => {
-            queue.push((title.into(), body.into()));
-            return;
-        }
-        NotificationAccess::Denied => return,
-        NotificationAccess::Unrequested => (),
+fn setup_notifications() -> Option<(Retained<AnyObject>, Retained<NotificationDelegate>)> {
+    let bundle = NSBundle::mainBundle();
+    if bundle.bundleIdentifier().is_none() || !bundle.bundlePath().to_string().ends_with(".app") {
+        return None;
     }
     // Keep the framework loaded for the lifetime of its registered Objective-C classes.
     let framework = unsafe {
@@ -352,61 +363,86 @@ fn post_low_battery_notification(title: &str, body: &str) {
     };
     if framework.is_null() {
         eprintln!("Unable to load the UserNotifications framework");
-        *access = NotificationAccess::Denied;
-        return;
+        return None;
     }
-    let Some(center) = notification_center() else {
-        eprintln!("User notification center unavailable");
-        *access = NotificationAccess::Denied;
-        return;
-    };
-    *access = NotificationAccess::Pending(vec![(title.into(), body.into())]);
+    let class = AnyClass::get(c"UNUserNotificationCenter")?;
+    let center: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class, currentNotificationCenter] };
+    let center = center?;
+    let delegate: Retained<NotificationDelegate> =
+        unsafe { msg_send![NotificationDelegate::class(), new] };
+    unsafe {
+        let _: () = msg_send![&center, setDelegate: &*delegate];
+    }
+    Some((center, delegate))
+}
+
+fn check_notification_access(
+    center: &AnyObject,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> bool {
+    let mut access = NOTIFICATION_ACCESS.lock().unwrap();
+    match *access {
+        NotificationAccess::Granted => return true,
+        NotificationAccess::Pending => return false,
+        NotificationAccess::Unrequested | NotificationAccess::Denied => (),
+    }
+    *access = NotificationAccess::Pending;
     drop(access);
-    let completion = RcBlock::new(|granted: Bool, error: *mut NSError| {
-        if let Some(error) = unsafe { error.as_ref() } {
-            eprintln!(
-                "Notification authorization failed: {}",
-                error.localizedDescription()
-            );
-        }
-        let next = if granted.as_bool() {
-            NotificationAccess::Granted
-        } else {
-            NotificationAccess::Denied
-        };
-        let previous = std::mem::replace(&mut *NOTIFICATION_ACCESS.lock().unwrap(), next);
-        if granted.as_bool()
-            && let NotificationAccess::Pending(queue) = previous
-        {
-            for (title, body) in queue {
-                deliver_notification(&title, &body);
+
+    let retained_center = center.retain();
+    let completion = RcBlock::new(move |settings: &AnyObject| {
+        let status: isize = unsafe { msg_send![settings, authorizationStatus] };
+        // Not determined: request sound and alert authorization.
+        if status == 0 {
+            let wake = wake.clone();
+            let completion = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+                if let Some(error) = unsafe { error.as_ref() } {
+                    eprintln!(
+                        "Notification authorization failed: {}",
+                        error.localizedDescription()
+                    );
+                }
+                finish_notification_access(granted.as_bool(), &wake);
+            });
+            unsafe {
+                let _: () = msg_send![&retained_center, requestAuthorizationWithOptions: 6usize, completionHandler: &*completion];
             }
+        } else {
+            // Authorized, provisional, or ephemeral.
+            finish_notification_access(matches!(status, 2..=4), &wake);
         }
     });
-    // UNAuthorizationOptionSound | UNAuthorizationOptionAlert.
-    let options = (1usize << 1) | (1 << 2);
     unsafe {
-        let _: () = msg_send![&center, requestAuthorizationWithOptions: options, completionHandler: &*completion];
+        let _: () = msg_send![center, getNotificationSettingsWithCompletionHandler: &*completion];
+    }
+    false
+}
+
+fn finish_notification_access(granted: bool, wake: &impl Fn()) {
+    *NOTIFICATION_ACCESS.lock().unwrap() = if granted {
+        NotificationAccess::Granted
+    } else {
+        NotificationAccess::Denied
+    };
+    if granted {
+        wake();
     }
 }
 
-fn deliver_notification(title: &str, body: &str) {
-    let Some(center) = notification_center() else {
-        eprintln!("User notification center unavailable");
-        return;
-    };
+fn deliver_notification(center: &AnyObject, title: &str, body: &str) -> bool {
     let (Some(content_class), Some(request_class)) = (
         AnyClass::get(c"UNMutableNotificationContent"),
         AnyClass::get(c"UNNotificationRequest"),
     ) else {
         eprintln!("User notification classes unavailable");
-        return;
+        return false;
     };
     unsafe {
         let content: Option<Retained<AnyObject>> = msg_send![content_class, new];
         let Some(content) = content else {
             eprintln!("Could not create user notification content");
-            return;
+            return false;
         };
         let _: () = msg_send![&content, setTitle: &*NSString::from_str(title)];
         let _: () = msg_send![&content, setBody: &*NSString::from_str(body)];
@@ -417,7 +453,7 @@ fn deliver_notification(title: &str, body: &str) {
         ];
         let Some(request) = request else {
             eprintln!("Could not create user notification request");
-            return;
+            return false;
         };
         let completion = RcBlock::new(|error: *mut NSError| {
             if let Some(error) = error.as_ref() {
@@ -427,8 +463,9 @@ fn deliver_notification(title: &str, body: &str) {
                 );
             }
         });
-        let _: () = msg_send![&center, addNotificationRequest: &*request, withCompletionHandler: &*completion];
+        let _: () = msg_send![center, addNotificationRequest: &*request, withCompletionHandler: &*completion];
     }
+    true
 }
 
 enum Event {
@@ -475,7 +512,12 @@ fn load_release_notes(service: &Service, wake: impl Fn() + Send + Sync + 'static
     }
 }
 
-fn check_alerts(state: &State, alerts: &mut BTreeMap<String, u8>) {
+fn check_alerts(
+    state: &State,
+    alerts: &mut BTreeMap<String, u8>,
+    center: &AnyObject,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) {
     let mut changed = migrate_alerts(alerts, &state.candidates);
     for row in &state.rows {
         let Some(reading) = row.battery else { continue };
@@ -487,15 +529,19 @@ fn check_alerts(state: &State, alerts: &mut BTreeMap<String, u8>) {
         }
         let old = alerts.get(&row.device.id).copied();
         let (next, notify) = notify_level(old, reading.raw, state.prefs.low);
+        if notify
+            && !(check_notification_access(center, wake.clone())
+                && deliver_notification(
+                    center,
+                    label(locale(&state.prefs), "settings.low_battery.title"),
+                    &format!("{} · {}%", state.row_name(row), reading.raw),
+                ))
+        {
+            continue;
+        }
         if let Some(value) = next.filter(|_| next != old) {
             alerts.insert(row.device.id.clone(), value);
             changed = true;
-        }
-        if notify {
-            post_low_battery_notification(
-                label(locale(&state.prefs), "settings.low_battery.title"),
-                &format!("{} · {}%", state.row_name(row), reading.raw),
-            );
         }
     }
     if changed && let Err(error) = save_alerts(alerts) {
@@ -503,10 +549,14 @@ fn check_alerts(state: &State, alerts: &mut BTreeMap<String, u8>) {
     }
 }
 
-fn install_unavailable(service: &Service) {
-    let mut state = service.state.lock().unwrap();
-    state.note = Some(Notice::UpdateFailed(Failure::Install));
-    state.update = Status::Error(Failure::Install);
+fn start_hotplug(service: &Arc<Service>) -> Option<HidHotplugWatcher> {
+    match HidHotplugWatcher::start(service.clone()) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!("{error}; device polling remains active");
+            None
+        }
+    }
 }
 
 pub fn run(demo: bool) -> Result<(), AppError> {
@@ -549,17 +599,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         std::env::var_os("WDBM_UPDATE_ROLLED_BACK").is_some(),
         Instant::now(),
     );
-    let hotplug = if demo {
-        None
-    } else {
-        match HidHotplugWatcher::start(service.clone()) {
-            Ok(watcher) => Some(watcher),
-            Err(error) => {
-                eprintln!("{error}; device polling remains active");
-                None
-            }
-        }
-    };
+    let mut hotplug = (!demo).then(|| start_hotplug(&service)).flatten();
     let (command_tx, command_rx) = mpsc::channel();
     let command_events = tx.clone();
     thread::Builder::new()
@@ -581,6 +621,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         {
             eprintln!("Unable to set accessory activation policy");
         }
+        let notifications = (!demo).then(setup_notifications).flatten();
         let power = (!demo).then(|| PowerObserver::new(service.signals.clone()));
         let (menu_tx, menu_rx) = async_channel::unbounded();
         let initial = service.state.lock().unwrap().clone();
@@ -624,18 +665,14 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                             ) {
                                 Some(Action::Check) => updater.automatic_check(),
                                 Some(Action::Download) => updater.run(true),
-                                Some(Action::Install) => {
-                                    install_unavailable(&service);
-                                    wake();
-                                }
                                 Some(Action::Cancel) => updater.cancel(),
-                                None => (),
+                                Some(Action::Install) | None => (),
                             }
                         }
                         if matches!(event, Event::Data) {
                             menubar.update(&state);
-                            if !demo {
-                                check_alerts(&state, &mut alerts);
+                            if let Some((center, _delegate)) = &notifications {
+                                check_alerts(&state, &mut alerts, center, wake.clone());
                             }
                             if let Some(window) = &panel
                                 && !cx
@@ -684,17 +721,15 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                         schedule.manual(Instant::now());
                         updater.cancel();
                     }
-                    Command::OpenUpdate => {
+                    Command::OpenUpdate | Command::InstallUpdate => {
+                        if matches!(command, Command::InstallUpdate) {
+                            schedule.manual(Instant::now());
+                        }
                         if let Err(error) = updater.open_dir() {
                             eprintln!("Unable to open the update folder: {error}");
                             service.state.lock().unwrap().note = Some(Notice::UpdateFolderFailed);
                             wake();
                         }
-                    }
-                    Command::InstallUpdate => {
-                        schedule.manual(Instant::now());
-                        install_unavailable(&service);
-                        wake();
                     }
                     Command::QuitGui => {
                         if let Some(window) = &panel
@@ -708,6 +743,12 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                     | Command::Switched(_, _)
                     | Command::Ready => (),
                     command => {
+                        if !demo
+                            && hotplug.is_none()
+                            && matches!(command, Command::Scan | Command::Refresh)
+                        {
+                            hotplug = start_hotplug(&service);
+                        }
                         if let Err(error) = service.command(command) {
                             eprintln!("Application command failed: {error}");
                             service.state.lock().unwrap().note = Some(Notice::OperationFailed);

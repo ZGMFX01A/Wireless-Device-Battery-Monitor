@@ -6,14 +6,14 @@
 
 use crate::{
     device_display::DeviceIcon,
-    model::{State, Style},
+    model::{Priority, State, Style},
     view::{
         locale,
         strings::{Locale, label},
     },
 };
 use async_channel::Sender;
-use battery_protocol::Charge;
+use battery_protocol::{Charge, Kind};
 use block2::RcBlock;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
@@ -61,24 +61,39 @@ impl MenuBarPresentation {
     pub(crate) fn of(state: &State) -> Self {
         let pinned = |row: &crate::model::Row| state.prefs.taskbar_pinned(&row.device.id);
         let rows = || state.rows.iter().filter(|row| pinned(row));
-        let pinned_online: Vec<_> = rows()
+        let selected = state.selected();
+        let mut online: Vec<_> = rows()
             .filter(|row| state.prefs.bound(&row.device) && row.error.is_none())
-            .filter_map(|row| {
-                let battery = row.battery?;
-                Some(MenuBarItem {
-                    icon: state
-                        .prefs
-                        .device_icon(&row.device)
-                        .unwrap_or(DeviceIcon::Mouse),
-                    icon_color: state.prefs.device_icon_color(&row.device),
-                    percent: battery.percentage(),
-                    charging: battery.charge == Charge::Charging,
-                })
-            })
-            .take(MAX_MENUBAR_ITEMS)
+            .filter_map(|row| Some((row, row.battery?)))
             .collect();
-        let primary = state
-            .selected()
+        online.sort_by_key(|(row, battery)| {
+            let rank = match state.prefs.priority {
+                Priority::Lowest => battery.percentage().unwrap_or(u8::MAX),
+                Priority::Mouse => u8::from(row.device.kind != Kind::Mouse),
+                Priority::Keyboard => u8::from(row.device.kind != Kind::Keyboard),
+                Priority::Bluetooth => u8::from(row.device.kind != Kind::Bluetooth),
+                Priority::Audio => u8::from(row.device.kind != Kind::Audio),
+                Priority::Device(_) => 0,
+            };
+            (
+                !selected.is_some_and(|selected| selected.device.id == row.device.id),
+                rank,
+            )
+        });
+        let pinned_online: Vec<_> = online
+            .into_iter()
+            .take(MAX_MENUBAR_ITEMS)
+            .map(|(row, battery)| MenuBarItem {
+                icon: state
+                    .prefs
+                    .device_icon(&row.device)
+                    .unwrap_or(DeviceIcon::Mouse),
+                icon_color: state.prefs.device_icon_color(&row.device),
+                percent: battery.percentage(),
+                charging: battery.charge == Charge::Charging,
+            })
+            .collect();
+        let primary = selected
             .filter(|row| pinned(row))
             .and_then(|row| row.battery)
             .map(|battery| (battery.percentage(), battery.charge == Charge::Charging))
@@ -516,6 +531,7 @@ mod tests {
     fn multiple_pinned_devices_keep_row_order_and_custom_appearance() {
         let mut state = State::demo();
         let first_id = state.rows[0].device.id.clone();
+        state.prefs.priority = Priority::Device(first_id.clone());
         state.prefs.device_appearances.insert(
             first_id.clone(),
             DeviceAppearance {
@@ -558,6 +574,7 @@ mod tests {
                 .prefs
                 .change(&Command::ToggleTaskbarDevice(first_id), &state.candidates,)
         );
+        state.prefs.priority = Priority::Device(state.rows[1].device.id.clone());
         let p = MenuBarPresentation::of(&state);
         assert_eq!(
             p.pinned_online
@@ -578,6 +595,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(20), Some(30)]
         );
+    }
+
+    #[test]
+    fn display_priority_changes_the_order_and_survivors_of_the_strip() {
+        let mut state = State::demo();
+        for percent in [60, 15, 50, 25] {
+            let mut row = state.rows[0].clone();
+            row.device.id = format!("demo:mouse-{percent}");
+            row.battery.as_mut().unwrap().display = percent;
+            state.rows.push(row);
+        }
+        let exact = state.rows[5].device.id.clone();
+        let strip = |state: &State| {
+            MenuBarPresentation::of(state)
+                .pinned_online
+                .iter()
+                .map(|item| item.percent)
+                .collect::<Vec<_>>()
+        };
+        state.prefs.priority = Priority::Lowest;
+        assert_eq!(strip(&state), [Some(15), Some(25), Some(35), Some(50)]);
+        state.rows[1].battery.as_mut().unwrap().percentage_known = false;
+        assert_eq!(strip(&state), [Some(15), Some(25), Some(50), Some(60)]);
+        state.prefs.priority = Priority::Keyboard;
+        state.rows[1].battery.as_mut().unwrap().percentage_known = true;
+        assert_eq!(strip(&state), [Some(35), Some(72), Some(60), Some(15)]);
+        state.prefs.priority = Priority::Device(exact);
+        assert_eq!(strip(&state), [Some(25), Some(72), Some(35), Some(60)]);
+        state.rows[5].battery.as_mut().unwrap().percentage_known = false;
+        assert_eq!(strip(&state), [None, Some(72), Some(35), Some(60)]);
     }
 
     #[test]
@@ -633,6 +680,7 @@ mod tests {
             })
         };
         let mut state = State::demo();
+        state.prefs.priority = Priority::Device(state.rows[0].device.id.clone());
         for icon in DeviceIcon::ALL {
             state.prefs.device_appearances.insert(
                 state.rows[0].device.id.clone(),

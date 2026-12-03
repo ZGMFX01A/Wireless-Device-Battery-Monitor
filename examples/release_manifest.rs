@@ -39,7 +39,12 @@ fn run() -> Result<(), String> {
             }
             let mut file = fs::File::open(artifact).map_err(|e| e.to_string())?;
             let size = file.metadata().map_err(|e| e.to_string())?.len();
-            if size == 0 || size > 128 * 1024 * 1024 {
+            let max_mib = if target == "x86_64-pc-windows-msvc" {
+                96
+            } else {
+                128
+            };
+            if size == 0 || size > max_mib * 1024 * 1024 {
                 return Err("Release artifact size is out of range".into());
             }
             let mut hash = Sha256::new();

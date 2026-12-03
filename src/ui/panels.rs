@@ -204,6 +204,11 @@ impl Panel {
                     .border_color(k.line())
                     .bg(k.grad(false)),
             );
+        #[cfg(target_os = "macos")]
+        let title_drag = title_drag.when(self.mode == Mode::Settings, |title| {
+            title.on_mouse_down(Button::Left, |_, window, _| drag_settings_window(window))
+        });
+        #[cfg(not(target_os = "macos"))]
         let title_drag = if self.mode == Mode::Settings {
             // 设置窗口允许顶边拉伸，顶部 4px 留给 GPUI WM_NCHITTEST 的 HTTOP 命中区。
             title_drag.child(
@@ -282,10 +287,39 @@ impl Panel {
     fn devices(&self, k: Skin, cx: &mut Context<Self>) -> Div {
         let list = col().w_full().gap(px(12.));
         #[cfg(target_os = "macos")]
-        let list = list.when(
-            self.input_monitoring_denied && !self.permission_banner_dismissed,
-            |list| list.child(self.input_monitoring_banner(k, cx)),
-        );
+        let list = list
+            .when(
+                self.input_monitoring_denied && !self.permission_banner_dismissed,
+                |list| {
+                    list.child(self.permission_banner(
+                        k,
+                        [
+                            "permission.input_monitoring.title",
+                            "permission.input_monitoring.body",
+                            "permission.input_monitoring.action",
+                        ],
+                        INPUT_MONITORING_SETTINGS_URL,
+                        |panel| panel.permission_banner_dismissed = true,
+                        cx,
+                    ))
+                },
+            )
+            .when(
+                self.bluetooth_denied && !self.bluetooth_banner_dismissed,
+                |list| {
+                    list.child(self.permission_banner(
+                        k,
+                        [
+                            "banner.bluetooth.title",
+                            "banner.bluetooth.body",
+                            "banner.bluetooth.open",
+                        ],
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth",
+                        |panel| panel.bluetooth_banner_dismissed = true,
+                        cx,
+                    ))
+                },
+            );
         let mut list = list.child(
             row()
                 .id("device-actions")
@@ -343,7 +377,14 @@ impl Panel {
         list
     }
     #[cfg(target_os = "macos")]
-    fn input_monitoring_banner(&self, k: Skin, cx: &mut Context<Self>) -> Div {
+    fn permission_banner(
+        &self,
+        k: Skin,
+        [title, body, open]: [&'static str; 3],
+        url: &'static str,
+        dismiss: fn(&mut Self),
+        cx: &mut Context<Self>,
+    ) -> Div {
         row()
             .items_start()
             .gap(px(8.))
@@ -358,38 +399,27 @@ impl Panel {
                     .min_w_0()
                     .items_start()
                     .gap(px(5.))
+                    .child(txt(self.t(title), 13., k.text()).font_weight(FontWeight::SEMIBOLD))
+                    .child(txt(self.t(body), 12., k.sub()))
                     .child(
-                        txt(self.t("permission.input_monitoring.title"), 13., k.text())
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(txt(
-                        self.t("permission.input_monitoring.body"),
-                        12.,
-                        k.sub(),
-                    ))
-                    .child(
-                        action("input-monitoring-settings")
+                        action(open)
                             .rounded(px(6.))
                             .px(px(8.))
                             .h(px(26.))
                             .bg(rgb(GREEN))
-                            .child(txt(
-                                self.t("permission.input_monitoring.action"),
-                                12.,
-                                gpui::white(),
-                            ))
-                            .on_click(|_, _, cx| cx.open_url(INPUT_MONITORING_SETTINGS_URL)),
+                            .child(txt(self.t(open), 12., gpui::white()))
+                            .on_click(move |_, _, cx| cx.open_url(url)),
                     ),
             )
             .child(
-                action("dismiss-input-monitoring")
+                action(title)
                     .flex_none()
                     .size(px(22.))
                     .rounded(px(6.))
                     .hover(move |d| d.bg(k.control()))
                     .child(icon("close", 12., k.sub()))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.permission_banner_dismissed = true;
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        dismiss(s);
                         cx.notify();
                     })),
             )
@@ -877,14 +907,23 @@ impl Panel {
             })
             .collect();
         group = group.child(self.group("tray_style", k, true, self.segments("style", opts, k, cx)));
-        let priority = |v: &Priority| {
+        let priority = |v: &Priority| -> SharedString {
+            #[cfg(target_os = "macos")]
+            if let Priority::Device(id) = v
+                && let Some(row) = self.state.rows.iter().find(|row| row.device.id == *id)
+            {
+                return self.state.row_name(row).into();
+            }
             self.t(match v {
+                #[cfg(target_os = "macos")]
+                Priority::Device(_) => "settings.tray_priority.mouse_first",
                 Priority::Mouse => "settings.tray_priority.mouse_first",
                 Priority::Keyboard => "settings.tray_priority.keyboard_first",
                 Priority::Bluetooth => "settings.tray_priority.bluetooth_first",
                 Priority::Audio => "settings.tray_priority.audio_first",
                 Priority::Lowest => "settings.tray_priority.lowest_battery",
             })
+            .into()
         };
         let mut chooser = col().relative().flex_none().child(
             action("priority")
@@ -911,16 +950,23 @@ impl Panel {
                 .border_color(k.line())
                 .bg(k.dialog())
                 .shadow_md();
-            for (i, v) in [
+            let options = [
                 Priority::Mouse,
                 Priority::Keyboard,
                 Priority::Bluetooth,
                 Priority::Audio,
                 Priority::Lowest,
             ]
-            .into_iter()
-            .enumerate()
-            {
+            .into_iter();
+            #[cfg(target_os = "macos")]
+            let options = options.chain(
+                self.state
+                    .rows
+                    .iter()
+                    .filter(|row| p.bound(&row.device) && p.taskbar_pinned(&row.device.id))
+                    .map(|row| Priority::Device(row.device.id.clone())),
+            );
+            for (i, v) in options.enumerate() {
                 items = items.child(
                     action(format!("priority-opt-{i}"))
                         .h(px(26.))

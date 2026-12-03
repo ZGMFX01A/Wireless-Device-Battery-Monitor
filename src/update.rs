@@ -24,11 +24,36 @@ const RELEASE_BY_TAG_PREFIX: &str =
     "https://api.github.com/repos/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/tags/v";
 const NOTES_FILE_LIMIT: u64 = 256 * 1024;
 pub(crate) const KEY: Option<&str> = option_env!("GPUI_UPDATE_PUBLIC_KEY");
+#[cfg(target_os = "macos")]
+fn dmg_name(version: &str) -> String {
+    format!("WirelessDeviceBatteryMonitor-macOS-v{version}.dmg")
+}
+
+#[cfg(target_os = "macos")]
+fn asset_url(version: &str) -> String {
+    format!("{ROOT}/download/v{version}/{}", dmg_name(version))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn asset_url(version: &str) -> String {
     format!("{ROOT}/download/v{version}/WirelessDeviceBatteryMonitor-v{version}.exe")
 }
 
+#[cfg(target_os = "macos")]
+const MAX: u64 = 128 * 1024 * 1024;
+#[cfg(not(target_os = "macos"))]
 const MAX: u64 = 96 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const TARGET: &str = "universal-apple-darwin";
+#[cfg(not(target_os = "macos"))]
+const TARGET: &str = "x86_64-pc-windows-msvc";
+
+const WINDOWS_MARKER: &str = "<!-- gpui-update-manifest\n";
+const MACOS_MARKER: &str = "<!-- gpui-update-manifest-macos\n";
+#[cfg(target_os = "macos")]
+const RELEASE_MARKER: &str = MACOS_MARKER;
+#[cfg(not(target_os = "macos"))]
+const RELEASE_MARKER: &str = WINDOWS_MARKER;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Failure {
     Check,
@@ -64,7 +89,7 @@ fn release_envelope(data: &[u8]) -> Result<Vec<u8>, String> {
     let release: Release = serde_json::from_slice(data).map_err(|e| e.to_string())?;
     let body = release.body.replace("\r\n", "\n");
     let (_, content) = body
-        .split_once("<!-- gpui-update-manifest\n")
+        .split_once(RELEASE_MARKER)
         .ok_or("release has no signed update metadata")?;
     let (envelope, _) = content
         .split_once("\n-->")
@@ -102,7 +127,7 @@ pub(crate) fn validate(e: &Envelope, key: &str, current: &str) -> Result<Manifes
     let v = Version::parse(&m.version).map_err(|_| "invalid version")?;
     let base = Version::parse(current).map_err(|_| "invalid local version")?;
     if v < base
-        || m.target != "x86_64-pc-windows-msvc"
+        || m.target != TARGET
         || m.size == 0
         || m.size > MAX
         || hex::decode(&m.sha256).map_or(true, |b| b.len() != 32)
@@ -221,14 +246,15 @@ fn clean_notes_section(raw: &str) -> String {
 }
 
 fn strip_manifest_comment(body: &str) -> String {
-    let normalized = body.replace("\r\n", "\n");
-    if let Some((before, rest)) = normalized.split_once("<!-- gpui-update-manifest\n")
-        && let Some((_, after)) = rest.split_once("\n-->")
-    {
-        format!("{before}{after}")
-    } else {
-        normalized
+    let mut normalized = body.replace("\r\n", "\n");
+    for marker in [WINDOWS_MARKER, MACOS_MARKER] {
+        if let Some((before, rest)) = normalized.split_once(marker)
+            && let Some((_, after)) = rest.split_once("\n-->")
+        {
+            normalized = format!("{before}{after}");
+        }
     }
+    normalized
 }
 
 /// 从 GitHub Release 正文中解析中英双语发布说明，剥离更新清单注释并处理缺省回退。
@@ -596,20 +622,23 @@ impl Updates {
                         .ok_or("check for a signed release first")?;
                     let dir = base()?.join(&man.version);
                     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    let exe = dir.join("mouse-battery-gpui.exe");
-                    if exe.exists() && verified(&exe, &man).is_err() {
+                    #[cfg(target_os = "macos")]
+                    let candidate = dir.join(dmg_name(&man.version));
+                    #[cfg(not(target_os = "macos"))]
+                    let candidate = dir.join("mouse-battery-gpui.exe");
+                    if candidate.exists() && verified(&candidate, &man).is_err() {
                         let quarantine = tempfile::Builder::new()
                             .prefix("rejected-")
                             .tempdir_in(&dir)
                             .map_err(|e| e.to_string())?;
-                        fs::rename(&exe, quarantine.path().join("candidate.bin"))
+                        fs::rename(&candidate, quarantine.path().join("candidate.bin"))
                             .map_err(|e| e.to_string())?;
                         let _ = quarantine.keep();
                     }
                     if c.load(Ordering::Acquire) {
                         return Err("cancelled".into());
                     }
-                    if !exe.exists() {
+                    if !candidate.exists() {
                         let part = dir.join(format!("{}.part", man.sha256.to_ascii_lowercase()));
                         let previous = std::cell::Cell::new(part.metadata().map_or(0, |m| m.len()));
                         let received = std::cell::Cell::new(0u64);
@@ -646,9 +675,9 @@ impl Updates {
                             return Err("cancelled".into());
                         }
                         verified(&part, &man)?;
-                        fs::rename(&part, &exe).map_err(|e| e.to_string())?;
+                        fs::rename(&part, &candidate).map_err(|e| e.to_string())?;
                     }
-                    verified(&exe, &man)?;
+                    verified(&candidate, &man)?;
                     let mut tmp =
                         tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
                     tmp.write_all(&envelope)
@@ -665,7 +694,7 @@ impl Updates {
                         eprintln!("Failed to save release notes: {e}");
                     }
                     let version = man.version.clone();
-                    *ready.lock().unwrap() = Some((exe, man));
+                    *ready.lock().unwrap() = Some((candidate, man));
                     Ok(Status::Ready(version))
                 })
             })();
@@ -727,10 +756,11 @@ impl Updates {
         let mut command = std::process::Command::new("open");
         #[cfg(not(any(windows, target_os = "macos")))]
         let mut command = std::process::Command::new("xdg-open");
-        command
-            .arg(p.parent().ok_or("invalid update folder")?)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        command.arg("-R").arg(p);
+        #[cfg(not(target_os = "macos"))]
+        command.arg(p.parent().ok_or("invalid update folder")?);
+        command.spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -746,7 +776,7 @@ mod tests {
     fn signed() -> (Envelope, String, Manifest) {
         let k = SigningKey::from_bytes(&[11u8; 32]);
         let m = Manifest {
-            target: "x86_64-pc-windows-msvc".into(),
+            target: TARGET.into(),
             notes: String::new(),
             notes_en: String::new(),
             version: "1.2.3".into(),
@@ -774,8 +804,12 @@ mod tests {
     #[test]
     fn release_body_preserves_the_signed_envelope() {
         let (envelope, key, expected) = signed();
+        #[cfg(target_os = "macos")]
+        let other_marker = WINDOWS_MARKER;
+        #[cfg(not(target_os = "macos"))]
+        let other_marker = MACOS_MARKER;
         let body = format!(
-            "User release notes\n\n<!-- gpui-update-manifest\n{}\n-->\n",
+            "User release notes\n\n{other_marker}{{}}\n-->\n{RELEASE_MARKER}{}\n-->\n",
             serde_json::to_string(&envelope).unwrap()
         );
         let response = serde_json::to_vec(&serde_json::json!({ "body": body })).unwrap();
@@ -792,8 +826,8 @@ mod tests {
     fn release_body_requires_complete_bounded_metadata() {
         for body in [
             "Release notes only".to_string(),
-            "<!-- gpui-update-manifest\n{}".to_string(),
-            format!("<!-- gpui-update-manifest\n{}\n-->", "x".repeat(65537)),
+            format!("{RELEASE_MARKER}{{}}"),
+            format!("{RELEASE_MARKER}{}\n-->", "x".repeat(65537)),
         ] {
             let response = serde_json::to_vec(&serde_json::json!({ "body": body })).unwrap();
             assert!(release_envelope(&response).is_err());
@@ -803,7 +837,8 @@ mod tests {
     fn release_tag_and_signature_must_describe_the_same_stable_release() {
         let (envelope, key, _) = signed();
         let body = format!(
-            "Notes\r\n<!-- gpui-update-manifest\r\n{}\r\n-->\r\n",
+            "Notes\r\n{}{}\r\n-->\r\n",
+            RELEASE_MARKER.replace('\n', "\r\n"),
             serde_json::to_string(&envelope).unwrap()
         );
         let mut release =
@@ -847,6 +882,12 @@ mod formal_release_tests {
     use super::*;
     #[test]
     fn asset_contract_matches_the_public_release_filename() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            asset_url("2.8.1"),
+            format!("{ROOT}/download/v2.8.1/WirelessDeviceBatteryMonitor-macOS-v2.8.1.dmg")
+        );
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             asset_url("2.8.1"),
             format!("{ROOT}/download/v2.8.1/WirelessDeviceBatteryMonitor-v2.8.1.exe")
@@ -862,7 +903,7 @@ mod formal_release_tests {
                 version: "1.0.0".into(),
                 size: 1,
                 sha256: "00".repeat(32),
-                target: "x86_64-pc-windows-msvc".into(),
+                target: TARGET.into(),
                 notes: String::new(),
                 notes_en: String::new(),
             },
@@ -928,7 +969,7 @@ mod formal_release_tests {
             version: "3.1.0".into(),
             size: 3,
             sha256: "00".repeat(32),
-            target: "x86_64-pc-windows-msvc".into(),
+            target: TARGET.into(),
             notes: "详情请查看该版本的发布说明。".into(),
             notes_en: "See the release notes for details.".into(),
         };

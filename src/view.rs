@@ -580,6 +580,23 @@ pub fn english(p: &Prefs) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn drag_settings_window(w: &Window) {
+    use objc2::MainThreadOnly;
+    use objc2_app_kit::NSApplication;
+
+    if let Some(window) = ns_window(w)
+        && let Some(event) = NSApplication::sharedApplication(window.mtm()).currentEvent()
+    {
+        window.performWindowDragWithEvent(&event);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn bluetooth_denied() -> bool {
+    battery_protocol::bluetooth::bluetooth_permission_granted() == Some(false)
+}
+
+#[cfg(target_os = "macos")]
 fn input_monitoring_denied() -> bool {
     battery_protocol::hid::input_monitoring_granted() == Some(false)
 }
@@ -595,6 +612,10 @@ struct Panel {
     input_monitoring_denied: bool,
     #[cfg(target_os = "macos")]
     permission_banner_dismissed: bool,
+    #[cfg(target_os = "macos")]
+    bluetooth_denied: bool,
+    #[cfg(target_os = "macos")]
+    bluetooth_banner_dismissed: bool,
     has_focus: bool,
     dark_auto: bool,
     last_material: Option<bool>,
@@ -646,16 +667,15 @@ impl Panel {
                 s.has_focus = true;
                 #[cfg(target_os = "macos")]
                 if s.managed {
-                    let denied = input_monitoring_denied();
-                    if denied != s.input_monitoring_denied {
-                        s.input_monitoring_denied = denied;
+                    let input = input_monitoring_denied();
+                    let bluetooth = bluetooth_denied();
+                    if (input, bluetooth) != (s.input_monitoring_denied, s.bluetooth_denied) {
+                        s.input_monitoring_denied = input;
+                        s.bluetooth_denied = bluetooth;
                         cx.notify();
                     }
                 }
-                let before = s.skin().dark;
-                s.dark_auto = dark_from_window(w);
-                if s.skin().dark != before {
-                    material::apply(w, s.skin().dark);
+                if s.sync_system_appearance(w) {
                     cx.notify();
                 }
             } else if s.managed
@@ -666,6 +686,13 @@ impl Panel {
                 s.hide(w, cx)
             }
         });
+        #[cfg(target_os = "macos")]
+        cx.observe_window_appearance(w, |s, w, cx| {
+            if s.sync_system_appearance(w) {
+                cx.notify();
+            }
+        })
+        .detach();
         let bounds_sub = cx.observe_window_bounds(w, |s: &mut Panel, w, cx| {
             s.on_window_bounds_changed(w, cx);
         });
@@ -682,6 +709,10 @@ impl Panel {
             input_monitoring_denied: managed && input_monitoring_denied(),
             #[cfg(target_os = "macos")]
             permission_banner_dismissed: false,
+            #[cfg(target_os = "macos")]
+            bluetooth_denied: managed && bluetooth_denied(),
+            #[cfg(target_os = "macos")]
+            bluetooth_banner_dismissed: false,
             has_focus: false,
             dark_auto,
             last_material: None,
@@ -707,6 +738,16 @@ impl Panel {
             _sub: Some(sub),
             _bounds_sub: Some(bounds_sub),
         }
+    }
+
+    fn sync_system_appearance(&mut self, w: &Window) -> bool {
+        let before = self.skin().dark;
+        self.dark_auto = dark_from_window(w);
+        let dark = self.skin().dark;
+        if dark != before {
+            material::apply(w, dark);
+        }
+        dark != before
     }
 
     fn dispatch_command(&self, c: &Command) {
@@ -1093,7 +1134,7 @@ impl HostedPanel {
                 focus: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: WindowBackgroundAppearance::Blurred,
-                is_resizable: true,
+                is_resizable: initial == Mode::Settings,
                 window_min_size: Some(size(
                     px(MIN_SETTINGS_WINDOW_SIZE[0] as f32),
                     px(MIN_SETTINGS_WINDOW_SIZE[1] as f32),
@@ -1182,6 +1223,14 @@ impl HostedPanel {
             }) else {
                 return;
             };
+            let mut style = window.styleMask();
+            style.set(
+                objc2_app_kit::NSWindowStyleMask::Resizable,
+                mode == Mode::Settings,
+            );
+            if style != window.styleMask() {
+                window.setStyleMask(style);
+            }
             let settled = place_appkit_window(&window, mode, anchor, settings_size);
             if cx.update(|app| app.activate(true)).is_err() {
                 return;

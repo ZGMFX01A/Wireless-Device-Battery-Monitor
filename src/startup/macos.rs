@@ -110,13 +110,49 @@ pub fn enabled() -> Result<bool, String> {
     )
 }
 
+#[cfg(not(test))]
+fn enable_launch_agent_in_user_home(path: &Path) {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+
+    let uid = unsafe { libc::getuid() };
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    let mut buffer = [0; 4096];
+    let status = unsafe {
+        libc::getpwuid_r(
+            uid,
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if status != 0 || result.is_null() {
+        return;
+    }
+    let home = unsafe { CStr::from_ptr((*result).pw_dir) };
+    let home = Path::new(std::ffi::OsStr::from_bytes(home.to_bytes()));
+    if path.parent() == Some(home.join("Library/LaunchAgents").as_path()) {
+        let _ = std::process::Command::new("/bin/launchctl")
+            .arg("enable")
+            .arg(format!("gui/{uid}/{LABEL}"))
+            .status();
+    }
+}
+
 pub fn set(on: bool) -> Result<(), String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let path = plist_path()?;
     set_in(
-        &plist_path()?,
+        &path,
         exe.to_str().ok_or("Executable path is not valid Unicode")?,
         on,
-    )
+    )?;
+    #[cfg(not(test))]
+    if on {
+        enable_launch_agent_in_user_home(&path);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

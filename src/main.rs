@@ -37,6 +37,7 @@ enum DiagCommand {
 }
 
 /// 诊断命令的简明用法说明。
+#[cfg(not(target_os = "macos"))]
 const DIAG_USAGE: &str = "\
 Usage: WirelessDeviceBatteryMonitor.exe --diag <VID:PID> [--probe] [--compat] [--listen <ms>] [--out <file>]
   <VID:PID>      Target USB/HID VID and PID in hex, e.g. 0c45:fdfd
@@ -45,6 +46,16 @@ Usage: WirelessDeviceBatteryMonitor.exe --diag <VID:PID> [--probe] [--compat] [-
   --listen <ms>  Passively listen on vendor usage pages (0xFF00+) up to 5000 ms (no writes)
   --out <file>   Write redacted UTF-8 report to file instead of stdout
 Tip (PowerShell): pipe to '| Out-Host' or '| Set-Clipboard', or pass '--out diag.txt'.";
+
+#[cfg(target_os = "macos")]
+const DIAG_USAGE: &str = "\
+Usage: WirelessDeviceBatteryMonitor --diag <VID:PID> [--probe] [--compat] [--listen <ms>] [--out <file>]
+  <VID:PID>      Target USB/HID VID and PID in hex, e.g. 0c45:fdfd
+  --probe        Run audited read-only driver sampling and print raw TX/RX hex frames
+  --compat       Use Compatible mode with --probe (default: Normal)
+  --listen <ms>  Passively listen on vendor usage pages (0xFF00+) up to 5000 ms (no writes)
+  --out <file>   Write redacted UTF-8 report to file instead of stdout
+Tip: pipe to '| pbcopy', or pass '--out diag.txt'.";
 
 /// 解析 `--diag` 子命令参数，校验目标 VID:PID 与被动监听上限。
 fn parse_diag_args(args: &[String]) -> Result<DiagCommand, String> {

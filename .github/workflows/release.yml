@@ -339,9 +339,76 @@ jobs:
           app_commit="$(jq -er .app_commit "$info")"
           jq -e --arg sha "$app_commit" '.type == "commit" and .sha == $sha' <<< "$ref" >/dev/null
 
-          gh release upload "$RELEASE_TAG" "$dmg" --clobber
-          release_id="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)"
-          gh api --paginate --slurp "repos/$GH_REPO/releases/$release_id/assets" |
-            jq -e --arg name "$name" --arg digest "sha256:$sha256" --argjson size "$size" '
-              any(.[][]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)
-            ' >/dev/null
+          release="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG")"
+          release_id="$(jq -er .id <<< "$release")"
+          endpoint="repos/$GH_REPO/releases/$release_id"
+          envelope="$(jq -c . "$manifest")"
+          previous_body="$(jq -c '{body: (.body // "")}' <<< "$release")"
+          new_body="$(jq -c --arg envelope "$envelope" '
+            "<!-- gpui-update-manifest-macos\\r?\\n(?:(?!<!--)[\\s\\S])*?\\r?\\n-->" as $marker
+            | ("<!-- gpui-update-manifest-macos\n" + $envelope + "\n-->") as $comment
+            | (.body // "") as $body
+            | {body: (if $body | test($marker) then $body | sub($marker; $comment)
+                      else $body + "\n\n" + $comment + "\n" end)}
+          ' <<< "$release")"
+
+          suffix="$(uuidgen)"
+          staged_name="$name.upload-$suffix"
+          upload="$(gh api --method POST \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$release_id/assets?name=$staged_name" \
+            -H 'Content-Type: application/octet-stream' --input "$dmg")"
+          jq -e --arg name "$staged_name" --arg digest "sha256:$sha256" --argjson size "$size" '
+            .name == $name and .state == "uploaded" and .size == $size and .digest == $digest
+          ' <<< "$upload" >/dev/null
+          upload_id="$(jq -er .id <<< "$upload")"
+
+          list_assets() {
+            gh api --paginate --slurp "$endpoint/assets"
+          }
+          rename_asset() {
+            gh api --method PATCH "repos/$GH_REPO/releases/assets/$1" -f "name=$2" >/dev/null
+          }
+          update_body() {
+            gh api --method PATCH "$endpoint" --input - <<< "$1" >/dev/null
+          }
+
+          assets="$(list_assets)"
+          previous_ids="$(jq -r --arg name "$name" '.[][] | select(.name == $name) | .id' <<< "$assets")"
+          renamed=()
+          promote_attempted=false
+          body_attempted=false
+          publish() {
+            for id in $previous_ids; do
+              renamed+=("$id")
+              rename_asset "$id" "$name.previous-$suffix" || return 1
+            done
+            promote_attempted=true
+            rename_asset "$upload_id" "$name" || return 1
+            body_attempted=true
+            update_body "$new_body"
+          }
+          if ! publish; then
+            # GitHub has no combined asset/body transaction. Retain all assets if rollback fails.
+            rollback_failed=false
+            if "$promote_attempted"; then
+              rename_asset "$upload_id" "$staged_name" || rollback_failed=true
+            fi
+            for id in "${renamed[@]}"; do
+              rename_asset "$id" "$name" || rollback_failed=true
+            done
+            if "$body_attempted"; then
+              update_body "$previous_body" || rollback_failed=true
+            fi
+            if "$rollback_failed"; then
+              echo "::error::macOS release rollback needs a retry. All assets were retained."
+            fi
+            exit 1
+          fi
+
+          assets="$(list_assets)"
+          stale_ids="$(jq -r --arg name "$name" '
+            .[][] | select(.name | startswith($name + ".previous-") or startswith($name + ".upload-")) | .id
+          ' <<< "$assets")"
+          for id in $stale_ids; do
+            gh api --method DELETE "repos/$GH_REPO/releases/assets/$id"
+          done
