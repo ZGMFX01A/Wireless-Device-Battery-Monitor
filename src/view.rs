@@ -413,6 +413,50 @@ fn place(
     Some([bw, bh])
 }
 
+/// macOS 菜单栏浮窗宽度（逻辑像素），比桌面设置窗口更紧凑且足够容纳顶部三枚操作按钮。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_WIDTH: u32 = 352;
+/// macOS 菜单栏浮窗最大高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_MAX_HEIGHT: u32 = 480;
+/// macOS 菜单栏浮窗内展开设置页或弹窗时使用的高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_EXPANDED_HEIGHT: u32 = 480;
+/// macOS 菜单栏浮窗固定头部、内边距与顶部操作栏的基准高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_BASE_HEIGHT: u32 = 122;
+/// macOS 菜单栏浮窗无设备空态内容高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_EMPTY_BODY_HEIGHT: u32 = 200;
+/// macOS 菜单栏浮窗单张设备卡片（含间距）的估算高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_CARD_HEIGHT: u32 = 118;
+/// macOS 菜单栏浮窗单条权限提示横幅（含间距）的估算高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_BANNER_HEIGHT: u32 = 104;
+
+/// 根据当前设备数、权限横幅与弹窗/内联设置状态计算 macOS 菜单栏浮窗的紧凑逻辑尺寸。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn macos_flyout_size(
+    row_count: usize,
+    settings_open: bool,
+    has_modal: bool,
+    permission_banners: usize,
+) -> [u32; 2] {
+    let height = if settings_open || has_modal {
+        MACOS_FLYOUT_EXPANDED_HEIGHT
+    } else {
+        let banners = permission_banners.min(2) as u32 * MACOS_FLYOUT_BANNER_HEIGHT;
+        let body = if row_count == 0 {
+            MACOS_FLYOUT_EMPTY_BODY_HEIGHT
+        } else {
+            (row_count as u32).saturating_mul(MACOS_FLYOUT_CARD_HEIGHT)
+        };
+        (MACOS_FLYOUT_BASE_HEIGHT + banners + body).min(MACOS_FLYOUT_MAX_HEIGHT)
+    };
+    [MACOS_FLYOUT_WIDTH, height]
+}
+
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn anchored_frame(anchor: [f64; 4], visible: [f64; 4], preferred: [f64; 2]) -> [f64; 4] {
     let safe = [
@@ -438,6 +482,23 @@ fn ns_window(w: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>
     // GPUI provides a live NSView for the lifetime of the borrowed window handle.
     let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
     view.window()
+}
+
+/// 隐藏 macOS 原生左上角红黄绿标准窗口按钮，避免与自定义标题栏绿点和文字重叠。
+#[cfg(target_os = "macos")]
+fn hide_macos_window_buttons(window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::NSWindowButton;
+
+    for kind in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = window.standardWindowButton(kind) {
+            button.setHidden(true);
+            button.setEnabled(false);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -616,6 +677,12 @@ struct Panel {
     bluetooth_denied: bool,
     #[cfg(target_os = "macos")]
     bluetooth_banner_dismissed: bool,
+    /// macOS 浮窗最近一次锚定的菜单栏按钮屏幕坐标，供内容高度变化时贴顶重排。
+    #[cfg(target_os = "macos")]
+    flyout_anchor: Option<[f64; 4]>,
+    /// macOS 浮窗最近一次落地的逻辑尺寸，避免重复触发重排。
+    #[cfg(target_os = "macos")]
+    last_flyout_size: Option<[u32; 2]>,
     has_focus: bool,
     dark_auto: bool,
     last_material: Option<bool>,
@@ -657,6 +724,10 @@ impl Panel {
     ) -> Self {
         let dark_auto = dark_from_window(w);
         sync_window_style(w, initial == Mode::Settings);
+        #[cfg(target_os = "macos")]
+        if let Some(window) = ns_window(w) {
+            hide_macos_window_buttons(&window);
+        }
         material::apply(w, dark_auto);
         w.set_window_title(&format!(
             "{} · GPUI",
@@ -713,6 +784,10 @@ impl Panel {
             bluetooth_denied: managed && bluetooth_denied(),
             #[cfg(target_os = "macos")]
             bluetooth_banner_dismissed: false,
+            #[cfg(target_os = "macos")]
+            flyout_anchor: None,
+            #[cfg(target_os = "macos")]
+            last_flyout_size: None,
             has_focus: false,
             dark_auto,
             last_material: None,
@@ -764,6 +839,41 @@ impl Panel {
             .map(|(size, _)| size)
             .or(self.unconfirmed_settings_size)
             .unwrap_or_else(|| self.state.prefs.settings_window_size())
+    }
+
+    /// 计算当前 macOS 菜单栏浮窗所需紧凑逻辑尺寸。
+    #[cfg(target_os = "macos")]
+    fn desired_flyout_size(&self) -> [u32; 2] {
+        let banners = usize::from(self.input_monitoring_denied && !self.permission_banner_dismissed)
+            + usize::from(self.bluetooth_denied && !self.bluetooth_banner_dismissed);
+        macos_flyout_size(
+            self.state.rows.len(),
+            self.settings_open,
+            self.modal.is_some(),
+            banners,
+        )
+    }
+
+    /// macOS 浮窗在可见期间内容高度发生变化时，在 GPUI 借用结束后贴紧菜单栏原锚点调整窗口尺寸。
+    #[cfg(target_os = "macos")]
+    pub(super) fn sync_macos_flyout_size(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if !self.managed || !self.visible || self.mode != Mode::Flyout || !self.placement_settled {
+            return;
+        }
+        let desired = self.desired_flyout_size();
+        if self.last_flyout_size == Some(desired) {
+            return;
+        }
+        let Some(window) = ns_window(w) else {
+            return;
+        };
+        self.last_flyout_size = Some(desired);
+        let anchor = self.flyout_anchor;
+        cx.spawn(async move |_weak, _cx| {
+            hide_macos_window_buttons(&window);
+            let _ = place_appkit_window(&window, Mode::Flyout, anchor, desired, desired);
+        })
+        .detach();
     }
 
     /// 记录设置窗口的缩放结果并在 300ms 无新变化后持久化；隐藏或切模式前会先强制提交。
@@ -1122,7 +1232,8 @@ impl HostedPanel {
         cmd_tx: std::sync::mpsc::Sender<Command>,
     ) -> Option<Self> {
         let [width, height] = if initial == Mode::Flyout {
-            FLYOUT_WINDOW_SIZE
+            let banners = usize::from(input_monitoring_denied()) + usize::from(bluetooth_denied());
+            macos_flyout_size(state.rows.len(), false, false, banners)
         } else {
             state.prefs.settings_window_size()
         };
@@ -1135,10 +1246,12 @@ impl HostedPanel {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: WindowBackgroundAppearance::Blurred,
                 is_resizable: initial == Mode::Settings,
-                window_min_size: Some(size(
-                    px(MIN_SETTINGS_WINDOW_SIZE[0] as f32),
-                    px(MIN_SETTINGS_WINDOW_SIZE[1] as f32),
-                )),
+                window_min_size: (initial == Mode::Settings).then(|| {
+                    size(
+                        px(MIN_SETTINGS_WINDOW_SIZE[0] as f32),
+                        px(MIN_SETTINGS_WINDOW_SIZE[1] as f32),
+                    )
+                }),
                 ..Default::default()
             },
             |w, cx| {
@@ -1187,6 +1300,8 @@ impl HostedPanel {
             s.apply_state(state, w, cx);
             s.placement_settled = false;
             s.settled_settings_size = None;
+            s.last_flyout_size = None;
+            s.flyout_anchor = anchor;
             s.prepare_open(mode, w, cx);
             material::apply(w, s.skin().dark);
             cx.notify();
@@ -1211,7 +1326,7 @@ impl HostedPanel {
         // AppKit can deliver resize and display callbacks synchronously. Let GPUI
         // return its app and window borrows before changing the native frame.
         cx.spawn(async move |cx| {
-            let Ok(Some((window, settings_size))) = handle.update(cx, |s, w, _| {
+            let Ok(Some((window, flyout_size, settings_size))) = handle.update(cx, |s, w, _| {
                 if !s.visible || s.mode != mode {
                     return None;
                 }
@@ -1219,7 +1334,14 @@ impl HostedPanel {
                     eprintln!("Cannot present GPUI panel: AppKit window unavailable");
                     return None;
                 };
-                Some((window, s.effective_settings_window_size()))
+                if mode == Mode::Flyout {
+                    s.flyout_anchor = anchor;
+                }
+                Some((
+                    window,
+                    s.desired_flyout_size(),
+                    s.effective_settings_window_size(),
+                ))
             }) else {
                 return;
             };
@@ -1231,7 +1353,9 @@ impl HostedPanel {
             if style != window.styleMask() {
                 window.setStyleMask(style);
             }
-            let settled = place_appkit_window(&window, mode, anchor, settings_size);
+            // 修改 styleMask 后 AppKit 可能重新显示标准红黄绿按钮，每次展示前强制隐藏。
+            hide_macos_window_buttons(&window);
+            let settled = place_appkit_window(&window, mode, anchor, flyout_size, settings_size);
             if cx.update(|app| app.activate(true)).is_err() {
                 return;
             }
@@ -1239,6 +1363,7 @@ impl HostedPanel {
             let _ = handle.update(cx, |s, _, _| {
                 s.has_focus = window.isKeyWindow();
                 s.settled_settings_size = settled;
+                s.last_flyout_size = (mode == Mode::Flyout).then_some(flyout_size);
                 s.placement_settled = true;
             });
         })
@@ -1251,6 +1376,7 @@ fn place_appkit_window(
     window: &objc2_app_kit::NSWindow,
     mode: Mode,
     anchor: Option<[f64; 4]>,
+    flyout_size: [u32; 2],
     settings_size: [u32; 2],
 ) -> Option<[u32; 2]> {
     use objc2::{MainThreadMarker, MainThreadOnly};
@@ -1292,7 +1418,7 @@ fn place_appkit_window(
         .or_else(|| window.screen())?;
     let area = screen.visibleFrame();
     let [width, height] = if flyout {
-        FLYOUT_WINDOW_SIZE
+        flyout_size
     } else {
         settings_size
     };
@@ -1323,15 +1449,20 @@ fn place_appkit_window(
     };
     let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
     let content = window.contentRectForFrameRect(frame).size;
-    // A small screen can require a frame below the regular settings minimum.
-    window.setContentMinSize(NSSize::new(
-        content
-            .width
-            .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[0])),
-        content
-            .height
-            .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[1])),
-    ));
+    // 浮窗按内容自适应高度，不受设置窗口最小尺寸下限钳制；设置窗口保留最小尺寸保护。
+    if flyout {
+        window.setContentMinSize(NSSize::new(0., 0.));
+    } else {
+        // A small screen can require a frame below the regular settings minimum.
+        window.setContentMinSize(NSSize::new(
+            content
+                .width
+                .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[0])),
+            content
+                .height
+                .clamp(0., f64::from(MIN_SETTINGS_WINDOW_SIZE[1])),
+        ));
+    }
     window.setFrame_display(frame, true);
     if flyout {
         None
@@ -1515,6 +1646,29 @@ mod audit_child_mail {
         assert_eq!(
             anchored_frame([0., 10., 2., 2.], [0., 0., 10., 10.], preferred),
             [6., 5., 0., 0.]
+        );
+    }
+
+    #[test]
+    fn macos_flyout_size_fits_content_compactly() {
+        use super::{MACOS_FLYOUT_EXPANDED_HEIGHT, MACOS_FLYOUT_WIDTH, macos_flyout_size};
+
+        assert_eq!(macos_flyout_size(0, false, false, 0), [MACOS_FLYOUT_WIDTH, 322]);
+        assert_eq!(macos_flyout_size(1, false, false, 0), [MACOS_FLYOUT_WIDTH, 240]);
+        assert_eq!(macos_flyout_size(1, false, false, 1), [MACOS_FLYOUT_WIDTH, 344]);
+        assert_eq!(macos_flyout_size(2, false, false, 0), [MACOS_FLYOUT_WIDTH, 358]);
+        assert_eq!(macos_flyout_size(3, false, false, 0), [MACOS_FLYOUT_WIDTH, 476]);
+        assert_eq!(
+            macos_flyout_size(5, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
+        );
+        assert_eq!(
+            macos_flyout_size(1, true, false, 0),
+            [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
+        );
+        assert_eq!(
+            macos_flyout_size(1, false, true, 0),
+            [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
         );
     }
 

@@ -1278,6 +1278,8 @@ impl Render for Panel {
             super::material::apply(w, k.dark);
             self.last_material = Some(k.dark);
         }
+        #[cfg(target_os = "macos")]
+        self.sync_macos_flyout_size(w, cx);
         let body = if self.settings_open {
             self.settings(k, cx)
         } else {
