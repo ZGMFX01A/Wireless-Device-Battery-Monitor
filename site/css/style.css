@@ -271,6 +271,7 @@ button svg {
 }
 .hero-cta {
   display:flex;
+  flex-wrap:wrap;
   justify-content:center;
   gap:12px;
   margin-top:28px;
@@ -308,8 +309,10 @@ button svg {
   font-size:12px;
   margin-top:16px;
 }
-.dl-meta:not(:empty)::before {
-  content:' · ';
+.asset-size {
+  opacity:.74;
+  font-size:.8em;
+  white-space:nowrap;
 }
 .stage-wrap {
   position:relative;
@@ -2240,4 +2243,291 @@ kbd {
   .spot::after {
     background:none;
   }
+}
+
+.desk-toolbar {
+  display:flex;
+  justify-content:flex-start;
+  padding:10px 14px;
+  background:var(--surface);
+  border-bottom:1px solid var(--line);
+}
+.platform-switch {
+  width:max-content;
+  max-width:100%;
+}
+.console-layout .seg-item {
+  line-height:1.35;
+  white-space:normal;
+  text-wrap:pretty;
+}
+.shots-platform {
+  grid-column:1/-1;
+  margin:0;
+  font-weight:600;
+}
+.install-faq {
+  max-width:700px;
+  margin-top:20px;
+  border-top:1px solid var(--line);
+}
+.install-faq details {
+  padding:16px 0;
+  border-bottom:1px solid var(--line);
+}
+.install-faq summary {
+  cursor:pointer;
+  font-weight:600;
+}
+.install-faq p {
+  margin:10px 0 0;
+  color:var(--muted);
+}
+
+/* The two desktops share app surfaces; only the system chrome and anchors differ. */
+[data-platform=macos] > .desk {
+  --mac-bar:30px;
+  --mac-anchor:92px;
+  --menu-charging:#34d399;
+  --menu-critical:#f87171;
+  --menu-warning:#f1c474;
+  --menu-normal:#75dfba;
+  background:#252443;
+}
+[data-platform=macos] > .desk[data-dtheme=light] {
+  --menu-charging:#059669;
+  --menu-critical:#dc2626;
+  --menu-warning:#8e500f;
+  --menu-normal:#087953;
+  background:#dde6fb;
+}
+[data-platform=macos] .wallpaper {
+  background:radial-gradient(ellipse at 10% 90%,#cb6bd04d,transparent 62%),
+    radial-gradient(ellipse at 75% 15%,#48a8e289,transparent 70%),
+    linear-gradient(150deg,#102448,#463562 65%,#785581);
+}
+[data-platform=macos] [data-dtheme=light] .wallpaper {
+  background:radial-gradient(ellipse at 12% 86%,#dfa4e8a8,transparent 64%),
+    radial-gradient(ellipse at 75% 15%,#91c1f9,transparent 71%),
+    linear-gradient(150deg,#e0ebf9,#cab7e8 75%,#f8c3bc);
+}
+[data-platform=macos] .wallpaper i {
+  transform:rotate(-49deg);
+  border-color:#f3dfff45;
+  background:linear-gradient(135deg,#b6a6ff29,#55dcff33);
+  box-shadow:inset 20px 0 80px #c389ff33;
+}
+[data-platform=macos] .taskbar {
+  top:0;
+  bottom:auto;
+  z-index:6;
+  height:var(--mac-bar);
+  border-top:0;
+  border-bottom:1px solid var(--db);
+  padding:0 10px;
+}
+.mac-menus,.mac-status {
+  display:flex;
+  align-items:center;
+  gap:9px;
+  white-space:nowrap;
+}
+.mac-menus {
+  font-size:11px;
+}
+[data-platform=macos] .tb-right {
+  gap:6px;
+}
+[data-platform=macos] .tray-icon {
+  width:auto;
+  min-width:31px;
+  height:var(--mac-bar);
+  padding:0 5px;
+}
+.mac-status .pinned-device {
+  gap:3px;
+  font-size:12px;
+}
+.mac-status .ico {
+  width:13px;
+  height:13px;
+}
+.mac-status[data-layout=stacked] .pinned-device {
+  flex-direction:column;
+  gap:0;
+  font-size:9px;
+  line-height:1.1;
+}
+.mac-single[data-status=charging],.mac-status [data-status=charging],
+[data-platform=macos] .tip-row[data-tone=charging] b {
+  color:var(--menu-charging);
+}
+.mac-status [data-status=critical],[data-platform=macos] .tip-row[data-tone=critical] b {
+  color:var(--menu-critical);
+}
+[data-platform=macos] .tip-row[data-tone=normal] b {
+  color:var(--menu-normal);
+}
+[data-platform=macos] .tip-row[data-tone=warning] b {
+  color:var(--menu-warning);
+}
+.mac-single .battery-glyph.vertical {
+  height:20px;
+}
+.mac-single .battery-glyph.circle {
+  width:24px;
+  height:24px;
+}
+.mac-single .battery-glyph.circle b {
+  width:19px;
+  height:19px;
+  font-size:9px;
+  background:rgb(var(--ds));
+  color:inherit;
+}
+.mac-single .battery-glyph.number {
+  font-size:17px;
+}
+[data-platform=macos] .desk-hint {
+  top:auto;
+  bottom:78px;
+}
+[data-platform=macos] .flyout {
+  z-index:2;
+  top:var(--mac-bar);
+  right:clamp(12px,calc(100% - 364px),var(--mac-anchor));
+  bottom:auto;
+  width:352px;
+  max-width:calc(100% - 24px);
+  max-height:480px;
+  overflow:auto;
+  border-radius:0 0 13px 13px;
+  transform:translateY(-6px);
+  transform-origin:top right;
+}
+[data-platform=macos] .fly-list {
+  gap:8px;
+}
+[data-platform=macos] .device-card {
+  padding-block:9px;
+}
+[data-platform=macos] .flyout.is-open {
+  transform:none;
+}
+[data-platform=macos] .tray-tip,[data-platform=macos] .tray-menu {
+  top:calc(var(--mac-bar) + 3px);
+  right:clamp(10px,calc(100% - 275px),var(--mac-anchor));
+  bottom:auto;
+  max-width:calc(100% - 20px);
+  border-radius:10px;
+  backdrop-filter:blur(28px);
+}
+[data-platform=macos] .tip-row {
+  align-items:center;
+}
+[data-platform=macos] .tip-row span {
+  display:flex;
+  align-items:center;
+  gap:7px;
+}
+[data-platform=macos] .tip-row .ico {
+  width:13px;
+  height:13px;
+  flex:none;
+}
+[data-platform=macos] .tray-menu {
+  padding:5px;
+}
+.mac-menu-devices:not(:empty) {
+  padding:4px 12px 6px;
+  margin-bottom:3px;
+  border-bottom:1px solid var(--db);
+  color:var(--dm);
+  font-size:11px;
+}
+.menu-styles summary {
+  cursor:pointer;
+  padding:7px 20px;
+  font-size:12px;
+}
+.menu-styles [aria-checked=true]::before {
+  content:'✓ ';
+}
+[data-platform=macos] .toast {
+  top:calc(var(--mac-bar) + 12px);
+  right:10px;
+  bottom:auto;
+  z-index:4;
+  border-radius:12px;
+}
+[data-platform=macos] .toast.is-open {
+  animation-name:arrive-top;
+}
+@keyframes arrive-top {
+  from { opacity:0; transform:translateY(-8px); }
+  to { opacity:1; transform:none; }
+}
+.mac-dock {
+  position:absolute;
+  bottom:10px;
+  left:50%;
+  transform:translateX(-50%);
+  display:flex;
+  gap:7px;
+  padding:6px;
+  border:1px solid #ffffff45;
+  border-radius:14px;
+  background:rgb(var(--ds) / .48);
+  box-shadow:0 6px 18px #0e103f26;
+  backdrop-filter:blur(24px);
+}
+.mac-dock span {
+  display:grid;
+  place-items:center;
+  width:29px;
+  height:29px;
+  border-radius:7px;
+  font-size:18px;
+  font-weight:700;
+  color:#fff;
+}
+.mac-dock .dock-finder { background:linear-gradient(90deg,#2590fa 50%,#c7e7ff 50%); color:#12386d; }
+.dock-web { background:linear-gradient(#68d5f7,#227aee); }
+.dock-music { background:linear-gradient(#fb7197,#e43760); }
+.dock-settings { background:linear-gradient(#9aa6ba,#5e6d84); }
+.dock-app { background:#15212c; }
+
+@media(max-width:760px) {
+  [data-platform=windows] .flyout {
+    max-height:calc(100% - 76px);
+    overflow:auto;
+  }
+  .console-platform,.console-layout {
+    grid-column:1/-1;
+  }
+  .console > .field-row {
+    grid-row:3/5;
+  }
+}
+@media(max-width:560px) {
+  [data-platform=macos] > .desk {
+    --mac-anchor:52px;
+  }
+  .mac-menus span {
+    display:none;
+  }
+  [data-platform=macos] .desk-hint {
+    bottom:62px;
+  }
+  [data-platform=macos] .device-card {
+    padding-inline:10px;
+  }
+  [data-platform=macos] .device-main {
+    margin-block:4px;
+  }
+  .tb-center:has(.tb-widget:not([hidden])) .tb-app {
+    display:none;
+  }
+  [data-platform=macos] .tb-sys { display:flex; }
+  [data-platform=macos] .tb-sys svg + svg { display:none; }
 }

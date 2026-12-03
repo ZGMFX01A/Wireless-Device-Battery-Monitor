@@ -4,7 +4,7 @@
 
 # 无线设备电量监控
 
-**鼠标、键盘、耳机的电量，抬眼就在任务栏。**
+**鼠标、键盘、耳机的电量，抬眼就在 Windows 任务栏或 macOS 菜单栏。**
 
 不必挨个打开驱动，也不必等外设断电才想起充电。
 
@@ -12,18 +12,19 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/ZGMFX01A/Wireless-Device-Battery-Monitor?display_name=tag&sort=semver&style=flat-square)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![macOS](https://img.shields.io/badge/macOS-13%2B-555?style=flat-square&logo=apple&logoColor=white)](#macos)
 [![Downloads](https://img.shields.io/github/downloads/ZGMFX01A/Wireless-Device-Battery-Monitor/total?label=Downloads&logo=github&style=flat-square)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-orange?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/ZGMFX01A/Wireless-Device-Battery-Monitor?style=flat-square&logo=github)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/stargazers)
 <br/>
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![GUI Framework](https://img.shields.io/badge/GUI-GPUI%20(Direct3D)-black?style=flat-square&logo=windows&logoColor=white)](https://github.com/zed-industries/zed)
+[![GUI Framework](https://img.shields.io/badge/GUI-GPUI-black?style=flat-square)](https://github.com/zed-industries/zed)
 
 **简体中文** | [English](README.en.md) | [Русский](README.ru.md)
 
 <br/>
 
-[**⬇ 下载 Windows 版**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [产品主页](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [查看更新](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [反馈问题](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
+[**⬇ 下载 Windows / macOS 版**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [产品主页](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [查看更新](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [反馈问题](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
 
 <sub>[功能亮点](#features) · [界面预览](#preview) · [快速上手](#quick-start) · [支持设备](#devices) · [兼容模式](#compatible-mode) · [常见问题](#faq)</sub>
 
@@ -36,6 +37,8 @@
 <a id="preview"></a>
 
 ## 🖼️ 界面一览
+
+下图为 Windows 实机截图。macOS 菜单栏可在[产品主页](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/#demo)试用交互演示。
 
 <div align="center">
 
@@ -76,13 +79,13 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🔋 电量抬眼可见</h3>
-      托盘只占一个位置，提供胶囊、竖条、数字、圆环四种样式。<br/>
+      托盘或菜单栏提供胶囊、竖条、数字、圆环四种电量图标。<br/>
       可优先显示鼠标、键盘，或让<b>电量最低</b>的设备排到最前。
     </td>
     <td width="50%" valign="top">
-      <h3>📌 多台设备，并排钉在任务栏</h3>
-      点卡片上的图钉，把几台设备的电量同时固定到任务栏。<br/>
-      可放在托盘左侧或任务栏左侧，透明任务栏可加半透明底框。
+      <h3>📌 多台设备，固定在手边</h3>
+      Windows：把设备固定到任务栏小组件，可放在托盘左侧或任务栏左侧，也可加半透明底框。<br/>
+      macOS：把在线设备固定到顶部菜单栏，两台及以上时显示多设备状态条。
     </td>
   </tr>
   <tr>
@@ -105,14 +108,14 @@
     </td>
     <td width="50%" valign="top">
       <h3>🌙 后台安静，读数诚实</h3>
-      关掉面板照常监控，闲置约 30 秒自动释放界面资源。<br/>
+      关掉面板照常监控；Windows 的界面进程在关闭面板约 30 秒后退出。<br/>
       读不到电量就如实说明，不会把“未知”写成 0%。
     </td>
   </tr>
 </table>
 
 > [!TIP]
-> 悬停托盘图标可查看设备名称、类别图标和彩色电量；右键可进入设置、立即刷新或退出。共享 2.4G 接收器无法确认具体型号时，会显示接收器名称和图标。
+> 悬停托盘或菜单栏图标可查看设备名称、类别图标和彩色电量；右键可进入设置、立即刷新或退出。共享 2.4G 接收器无法确认具体型号时，会显示接收器名称和图标。
 
 <br/>
 
@@ -121,6 +124,8 @@
 <a id="quick-start"></a>
 
 ## 🚀 三步上手
+
+### Windows
 
 **适用于 Windows 10 / 11（64 位）。** 单文件程序，无需安装。
 
@@ -140,6 +145,33 @@
 - 程序移动或改名后，再开启一次“开机启动”即可将同一个启动项覆盖为当前路径；关闭时直接移除该启动项。
 
 </details>
+
+### macOS
+
+**适用于 macOS 13 Ventura 或更新版本。** Universal 磁盘映像同时支持 Apple 芯片（arm64）和 Intel（x86_64）。
+
+安装步骤适用于已附带 DMG 的 Release；如果最新版本只有 EXE，macOS 包尚未公开。
+
+1. **安装并打开** —— 在[发布页](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases)下载 `WirelessDeviceBatteryMonitor-macOS-v版本号.dmg`。打开磁盘映像，将 `WirelessDeviceBatteryMonitor.app` 拖入「应用程序」，从那里打开，再推出磁盘映像。
+2. **连接设备，按需授权** —— 蓝牙设备先在「系统设置 → 蓝牙」配对并连接，再在应用中添加。若面板提示缺少权限，在「系统设置 → 隐私与安全性」中允许「输入监控」（部分 HID 接收器需要）或「蓝牙」（读取蓝牙设备电量需要），然后重新扫描。
+3. **使用顶部菜单栏** —— 左键打开或收起图标下方的设备面板；悬停查看电量卡片；右键可刷新、重新扫描、进入设置、切换图标样式或退出。点设备卡片上的图钉即可固定：一台固定的在线设备使用所选电量图标；两台及以上可在「菜单栏多设备排列」选择「紧凑双行（图标在上）」或「单行横排（图标在左）」。
+4. **登录时启动（可选）** —— 在应用设置中开启「开机自启动」。应用会在 `~/Library/LaunchAgents/` 写入当前用户的 LaunchAgent，在登录后启动。移动应用后重新开启该选项，以更新启动路径。
+
+如果 macOS 阻止首次启动，请确认映像来自官方发布页，再按「隐私与安全性」中针对该应用的提示处理。低电量提醒未显示时，请检查系统是否允许此应用发送通知。
+
+### 只读诊断
+
+退出应用和官方驱动后，将示例的 `0c45:fdfd` 换成实际的 `VID:PID`。以下命令仅枚举 HID 接口；加 `--probe` 才会执行已审计的只读电量查询。更多选项见[设备信息采集说明](docs/device-support.md)。
+
+**Windows**
+```powershell
+.\WirelessDeviceBatteryMonitor.exe --diag 0c45:fdfd | Out-Host
+```
+
+**macOS**
+```sh
+/Applications/WirelessDeviceBatteryMonitor.app/Contents/MacOS/WirelessDeviceBatteryMonitor --diag 0c45:fdfd
+```
 
 <br/>
 
@@ -163,7 +195,7 @@
 | 其他无线鼠标和键盘 | 支持部分迈从、狼蛛、KYSONA、Weikav / NUT75 及 ARDOR GAMING 设备，视型号和连接方式而定。 |
 | 无线耳机 | 支持部分罗技、雷蛇、华硕 ROG、迈从及 HyperX 型号。HyperX 包括指定 USB 接收器上的 Cloud II / II Core、III / III S、Alpha / Alpha 2、Flight / Flight S、Stinger Core 与 Core Wireless。 |
 | HyperX 无线鼠标 | 支持指定接收器上的 Pulsefire Haste、Haste 2 / Core / Mini、Dart；初代 Haste 也支持 USB 数据线模式。 |
-| 蓝牙鼠标、键盘、耳机等 | 已在 Windows 配对并连接，且向系统提供可读取电量的设备。 |
+| 蓝牙鼠标、键盘、耳机等 | 已在系统中配对并连接，且能提供可读取电量的设备。 |
 
 同一设备切换连接方式，能否读取电量也可能不同。例如，键盘的 2.4G 模式与蓝牙模式需要分别确认兼容性。充电状态和电量精度取决于设备提供的信息，部分设备只报告电量，不报告是否正在充电。
 
@@ -211,10 +243,10 @@
 ## 💬 常见疑问
 
 <details>
-<summary><b>发布页为什么只有 EXE？</b></summary>
+<summary><b>发布页该下载哪个文件？</b></summary>
 <br/>
 
-直接下载 EXE 即可。构建记录和校验文件保存在 GitHub Actions 产物中，自动更新所需的签名信息保存在发布说明中，不再单独占用下载列表。此前使用独立 JSON 附件检查更新的版本，需要从发布页手动下载一次新版，之后可继续在软件内检查更新。
+Windows 下载单文件 EXE；macOS 下载 Universal DMG。旧版可能只有 EXE。 构建记录和校验文件保存在 GitHub Actions 产物中，自动更新所需的签名信息保存在发布说明中，不再单独占用下载列表。此前使用独立 JSON 附件检查更新的版本，需要从发布页手动下载一次新版，之后可继续在软件内检查更新。
 
 </details>
 
@@ -222,7 +254,7 @@
 <summary><b>为什么启动后没有看到窗口？</b></summary>
 <br/>
 
-这是托盘工具的正常启动方式。单击任务栏中的电量图标即可打开面板；关闭面板不会退出后台监控，要停止程序请在托盘右键菜单中选择“退出”。
+单击 Windows 通知区域或 macOS 顶部菜单栏的电量图标即可打开面板。关闭面板不会退出后台监控；要退出，请使用图标的右键菜单。
 
 </details>
 
@@ -232,7 +264,7 @@
 
 开启自动更新后，程序会定期检查新版本；暂时连不上时稍后重试，不影响电量监控。默认先访问 GitHub，连接异常时自动尝试 GH-Proxy 备用下载服务。备用服务只用于获取公开的版本信息和程序文件，不会收到设备列表或本地设置。
 
-下载中断或取消后，重试可以接着下载，不必每次从头开始。文件通过签名与完整性检查后才会替换程序，更新前保留旧文件，新版启动失败时会尝试回退。仍然是直接运行的单文件程序，不会改成安装包。
+下载中断或取消后，重试可以接着下载，不必每次从头开始。在 Windows，文件通过签名与完整性检查后才会替换程序，更新前保留旧文件，新版启动失败时会尝试回退。仍然是直接运行的单文件程序，不会改成安装包。macOS 则验证 DMG 后替换已安装的应用包。
 
 </details>
 
@@ -252,7 +284,7 @@
 <summary><b>设备休眠或断开后，托盘会显示什么？</b></summary>
 <br/>
 
-电量来自设备或 Windows 提供的读数。设备未连接、暂时读不到电量时，会说明状态，而不是把“未知”写成 0%；0% 本身仍可以是有效的设备读数。设备休眠或断开导致读取失败时，会退出托盘电量选择，托盘继续显示其余在线设备的电量。
+电量来自设备或操作系统提供的读数。设备未连接、暂时读不到电量时，会说明状态，而不是把“未知”写成 0%；0% 本身仍可以是有效的设备读数。设备休眠或断开导致读取失败时，会退出托盘电量选择，托盘继续显示其余在线设备的电量。
 
 </details>
 
@@ -260,7 +292,7 @@
 <summary><b>为什么蓝牙设备已经连接，却没有电量？</b></summary>
 <br/>
 
-连接成功不等于设备提供了可读取的电量。部分外设使用厂商专有方式上报，或者没有把电量交给 Windows；这类设备可能无法显示百分比。
+连接成功不等于设备提供了可读取的电量。部分外设使用厂商专有方式上报，或者没有向系统提供可读取的电量；这类设备可能无法显示百分比。
 
 </details>
 
@@ -284,7 +316,7 @@
 <summary><b>为什么我的磨砂效果和截图不同？</b></summary>
 <br/>
 
-壁纸、Windows 版本、系统透明效果设置、显示缩放和显卡环境都会影响观感。可在设置中调节通透度；文字与电量数字不会随背景一起变透明。
+壁纸、操作系统版本、系统透明效果设置、显示缩放和显卡环境都会影响观感。可在设置中调节通透度；文字与电量数字不会随背景一起变透明。
 
 </details>
 
@@ -294,7 +326,7 @@
 
 ## 📮 反馈与授权
 
-遇到问题时，请在 [Issues](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues) 中说明软件版本、Windows 版本、设备完整型号、连接方式和复现步骤。附上截图会更容易定位；公开截图前请遮盖个人信息。
+遇到问题时，请在 [Issues](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues) 中说明软件版本、Windows 或 macOS 版本、设备完整型号、连接方式和复现步骤。附上截图会更容易定位；公开截图前请遮盖个人信息。
 
 本项目采用自定义许可证，仅供个人学习和非商业使用；商业用途需事先获得著作权人的明确书面授权。完整条款见 [LICENSE](LICENSE)。
 

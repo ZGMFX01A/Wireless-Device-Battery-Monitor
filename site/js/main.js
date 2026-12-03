@@ -7,6 +7,12 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const root = document.documentElement;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const REPO = 'https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor';
+const visitorPlatform = navigator.userAgentData?.platform;
+const detectedMac = visitorPlatform ? visitorPlatform === 'macOS' :
+  /^Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2;
+let platform = detectedMac ? 'macos' : 'windows';
+let macLayout = 'stacked';
+const isMac = () => platform === 'macos';
 const LANG_NAMES = {zh:'中文', en:'EN', ru:'RU'};
 const htmlEscape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function storePreference(key, value) { try { localStorage.setItem(key, value); } catch { /* Storage can be blocked in private browsing. */ } }
@@ -28,6 +34,7 @@ let comparing = false;
 let category = 'all';
 let showAllDevices = false;
 let toastTimer;
+let hoverTimer;
 let demoMessageTimer;
 const selectedDevice = () => devices.find(d => d.id === selected);
 function tone(d) { return d.offline ? 'offline' : d.charging ? 'charging' : d.level < 20 ? 'critical' : d.level < 50 ? 'warning' : 'normal'; }
@@ -45,12 +52,29 @@ function trayDevice() {
 function pinnedContent(items) {
   return items.map(d => `<span class="pinned-device" title="${htmlEscape(d.name)}">${icon(d.id)}<span>${d.offline ? '–' : d.level+'%'}</span></span>`).join('');
 }
-function tooltipContent() {
-  return devices.map(d => `<div class="tip-row"><span>${htmlEscape(d.name)}</span><b>${d.offline ? htmlEscape(appText('device.offline')) : d.level+'%'}</b></div>`).join('');
+function macStatusIcon() {
+  const pinned = devices.filter(d => d.pinned && !d.offline);
+  const primary = trayDevice();
+  pinned.sort((a,b) => (b === primary) - (a === primary) ||
+    (priority === 'lowest' ? a.level - b.level : 0));
+  if (pinned.length < 2) {
+    const d = pinned[0] || {...primary,offline:true};
+    return '<span class="mac-single" data-status="'+(d.charging && !d.offline ? 'charging' : '')+'">'+glyph(d)+'</span>';
+  }
+  return '<span class="mac-status" data-layout="'+macLayout+'">'+pinned.map(d => {
+    const state = d.charging ? 'charging' : low > 0 && d.level <= low ? 'critical' : 'normal';
+    return '<span class="pinned-device">'+icon(d.id)+'<b data-status="'+state+'">'+(d.charging ? '⚡︎' : '')+d.level+'</b></span>';
+  }).join('')+'</span>';
+}
+const pinLabel = () => t(isMac() ? 'demo.mac.pin' : 'demo.pin');
+const hintKey = () => isMac() ? 'demo.mac.hint' : 'demo.hint';
+
+function tooltipContent(mac = false) {
+  return devices.map(d => `<div class="tip-row"${mac ? ' data-tone="'+tone(d)+'"' : ''}><span>${mac ? icon(d.id) : ''}${htmlEscape(d.name)}</span><b>${d.offline ? htmlEscape(appText('device.offline')) : d.level+'%'}</b></div>`).join('');
 }
 function renderDemo() {
   $('#fly-list').innerHTML = devices.map(d => `<article class="device-card" data-device="${d.id}" data-tone="${tone(d)}">
-    <div class="device-top"><span class="device-brand">${htmlEscape(d.brand)}</span><span class="device-status">${htmlEscape(status(d))}</span><button class="device-pin ${d.pinned ? 'is-active' : ''}" data-pin="${d.id}" aria-pressed="${d.pinned}" aria-label="${htmlEscape(t('demo.pin'))}: ${htmlEscape(d.name)}">${icon('pin')}</button></div>
+    <div class="device-top"><span class="device-brand">${htmlEscape(d.brand)}</span><span class="device-status">${htmlEscape(status(d))}</span><button class="device-pin ${d.pinned ? 'is-active' : ''}" data-pin="${d.id}" aria-pressed="${d.pinned}" aria-label="${htmlEscape(pinLabel())}: ${htmlEscape(d.name)}">${icon('pin')}</button></div>
     <div class="device-main"><span class="device-name">${htmlEscape(d.name)}</span><span class="device-value">${d.offline ? '–' : d.level}<small>${d.offline ? '' : '%'}</small></span></div>
     <div class="device-meter"><span style="width:${d.offline ? 0 : d.level}%"></span></div>
     <div class="device-foot"><span>${htmlEscape(appText('device.'+(d.id === 'headset' ? 'bluetooth' : d.id)))}</span><span>${d.offline ? '–' : htmlEscape(appText('device.updated_at').replace('{time}','22:16'))}</span></div></article>`).join('');
@@ -61,29 +85,60 @@ function renderDemo() {
   $('#offline-btn').setAttribute('aria-pressed', d.offline);
   $('#pin-btn').setAttribute('aria-pressed', d.pinned);
   $$('#dev-seg button').forEach(b => { b.classList.toggle('is-active',b.dataset.device === selected); b.setAttribute('aria-pressed',b.dataset.device === selected); });
-  $('#tray-icon').innerHTML = glyph(trayDevice());
+  $('#tray-icon').innerHTML = isMac() ? macStatusIcon() : glyph(trayDevice());
+  if (isMac()) $('#mac-menu-devices').innerHTML = devices.filter(d => d.pinned).map(d =>
+    '<div>'+htmlEscape(d.name)+(d.offline ? '' : ' · '+d.level+'%')+'</div>').join('');
+  $$('#tray-menu [data-menu-style]').forEach(b => b.setAttribute('aria-checked',b.dataset.menuStyle === trayStyle));
   $('#tb-widget').innerHTML = pinnedContent(devices.filter(d => d.pinned));
-  $('#tray-tip').innerHTML = tooltipContent();
+  $('#tray-tip').innerHTML = tooltipContent(isMac());
   $('#mb-widget').innerHTML = pinnedContent(devices.slice(0,2));
   $('#mb-tray').innerHTML = glyph(trayDevice());
   $('#mb-tip').innerHTML = tooltipContent();
   $$('#viz-tray .ts').forEach(el => { $('.ts-icon',el).innerHTML = glyph(d,el.dataset.style); el.classList.toggle('is-active',el.dataset.style === trayStyle); el.setAttribute('aria-pressed',el.dataset.style === trayStyle); });
   syncSegments('#style-seg','style',trayStyle);
 }
+function renderPlatformLabels() {
+  $('#pin-label').textContent = pinLabel();
+  $('#tray-icon').setAttribute('aria-label',t(isMac() ? 'demo.mac.trayAria' : 'demo.trayAria'));
+  $('#prio-label').textContent = isMac() ? t('demo.mac.priority') : appText('settings.tray_priority.title');
+  $('#style-label').textContent = isMac() ? t('demo.mac.style') : appText('settings.tray_style.title');
+  demoMessage();
+}
+function setPlatform(value) {
+  platform = value;
+  $('#demo-desktop').dataset.platform = value;
+  $$('[data-win],[data-mac]',$('#demo-desktop')).forEach(el => {
+    el.hidden = isMac() ? el.hasAttribute('data-win') : el.hasAttribute('data-mac');
+  });
+  $$('.platform-switch').forEach(group => {
+    $$('button',group).forEach(b => {
+      const active = b.dataset.platform === value;
+      b.classList.toggle('is-active',active);
+      b.setAttribute('aria-pressed',active);
+    });
+  });
+  setFlyout($('#flyout').classList.contains('is-open'));
+  renderPlatformLabels();
+  renderDemo();
+}
 function syncSegments(selector, key, value) {
   $$('button',$(selector)).forEach(b => { const active = b.dataset[key] === String(value); b.classList.toggle('is-active',active); b.setAttribute('aria-pressed',active); });
+}
+function hideTrayTip() {
+  clearTimeout(hoverTimer);
+  $('#tray-tip').classList.remove('is-open');
 }
 function setFlyout(open) {
   $('#flyout').classList.toggle('is-open',open);
   $('#flyout').inert = !open;
   $('#tray-icon').setAttribute('aria-expanded',open);
-  $('#tray-tip').classList.remove('is-open');
+  hideTrayTip();
   $('#tray-menu').classList.remove('is-open');
 }
 function demoMessage(key) {
   clearTimeout(demoMessageTimer);
-  $('#desk-hint').textContent = t(key);
-  demoMessageTimer = setTimeout(() => { $('#desk-hint').textContent = t('demo.hint'); },4500);
+  $('#desk-hint').textContent = t(key || hintKey());
+  if (key) demoMessageTimer = setTimeout(() => demoMessage(),4500);
 }
 function notifyLow(d) {
   if (d.offline || d.charging || d.level === 0 || !low) return;
@@ -142,6 +197,7 @@ function setLanguage(lang) {
   $('#av-toast-text').textContent = appText('settings.low_battery.title')+' · 19%';
   if (!$('#pv-name').dataset.edited) $('#pv-name').value = t('f.pers.sample');
   $$('#pv-icons button').forEach(b => b.setAttribute('aria-label',b.dataset.icon === 'receiver24g' ? t('demo.receiver') : t('dv.'+b.dataset.icon)));
+  renderPlatformLabels();
   updateShots();
   renderDevices();
   renderDemo();
@@ -175,6 +231,18 @@ onSegment('.stage-tabs','stage',(value,b) => {
   $$('[data-stage]').forEach(el => { const active=el===b; el.classList.toggle('is-active',active); el.setAttribute('aria-selected',active); el.tabIndex=active?0:-1; });
   $$('[data-pane]').forEach(el => { el.classList.toggle('is-active',el.dataset.pane === value); el.hidden=el.dataset.pane !== value; });
 });
+$$('.platform-switch button').forEach(b => b.addEventListener('click',() => setPlatform(b.dataset.platform)));
+onSegment('#mac-layout','layout',value => {
+  macLayout = value;
+  syncSegments('#mac-layout','layout',macLayout);
+  renderDemo();
+});
+function setTaskbarPosition(value) {
+  const widget = $('#tb-widget');
+  if (value === 'left') $('.tb-center').prepend(widget);
+  else $('.tb-right').prepend(widget);
+}
+$('#tb-position').addEventListener('change',e => setTaskbarPosition(e.target.value));
 onSegment('#dev-seg','device',value => { selected=value; renderDemo(); });
 $('#batt-range').addEventListener('input',e => { selectedDevice().level=Number(e.target.value); renderDemo(); notifyLow(selectedDevice()); });
 for (const [id,key] of [['charge-btn','charging'],['offline-btn','offline'],['pin-btn','pinned']]) {
@@ -188,17 +256,27 @@ for (const [id,key] of [['charge-btn','charging'],['offline-btn','offline'],['pi
 }
 $('#fly-list').addEventListener('click',e => { const b=e.target.closest('[data-pin]'); if(b){ const d=devices.find(d=>d.id===b.dataset.pin); d.pinned=!d.pinned; renderDemo(); } });
 onSegment('#style-seg','style',value=>{trayStyle=value;renderDemo();});
-onSegment('#low-seg','low',value=>{low=Number(value);syncSegments('#low-seg','low',low);$('#toast').classList.remove('is-open');notifyLow(selectedDevice());});
+onSegment('#low-seg','low',value=>{low=Number(value);syncSegments('#low-seg','low',low);renderDemo();$('#toast').classList.remove('is-open');notifyLow(selectedDevice());});
 onSegment('#dtheme-seg','dtheme',setDemoTheme);
 $('#prio-sel').addEventListener('change',e=>{priority=e.target.value;renderDemo();});
 $('#glass-range').addEventListener('input',e=>{ const value=Number(e.target.value); $('#glass-out').value=value; $('#desk').style.setProperty('--glass',String(.98-value*.004)); });
 $('#tray-icon').setAttribute('aria-controls','flyout');
 $('#tray-icon').addEventListener('click',()=>setFlyout(!$('#flyout').classList.contains('is-open')));
-$('#tray-icon').addEventListener('mouseenter',()=>$('#tray-tip').classList.add('is-open'));
-$('#tray-icon').addEventListener('mouseleave',()=>$('#tray-tip').classList.remove('is-open'));
-$('#tray-icon').addEventListener('focus',()=>$('#tray-tip').classList.add('is-open'));
-$('#tray-icon').addEventListener('blur',()=>$('#tray-tip').classList.remove('is-open'));
-$('#tray-icon').addEventListener('contextmenu',e=>{e.preventDefault();$('#tray-tip').classList.remove('is-open');$('#tray-menu').classList.toggle('is-open');if($('#tray-menu').classList.contains('is-open')) $('#tray-menu button').focus();});
+function showTrayTip() {
+  if (!$('#tray-menu').classList.contains('is-open')) $('#tray-tip').classList.add('is-open');
+}
+$('#tray-icon').addEventListener('mouseenter',()=>{
+  if (isMac()) hoverTimer = setTimeout(showTrayTip,450);
+  else showTrayTip();
+});
+$('#tray-icon').addEventListener('mouseleave',hideTrayTip);
+$('#tray-icon').addEventListener('focus',showTrayTip);
+$('#tray-icon').addEventListener('blur',hideTrayTip);
+$('#tray-icon').addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  hideTrayTip();
+  if ($('#tray-menu').classList.toggle('is-open')) $('#tray-menu [data-act=refresh]').focus();
+});
 $('#fly-close').addEventListener('click',()=>{setFlyout(false);$('#tray-icon').focus();});
 function openDemoSettings(){ $('.demo-details').open=true;demoMessage('demo.settings');$('#style-seg button').focus(); }
 $('#fly-settings').addEventListener('click',openDemoSettings);
@@ -206,14 +284,25 @@ $('#fly-refresh').addEventListener('click',()=>demoMessage('demo.scan'));
 $('#demo-actions').addEventListener('click',e=>{if(e.target.closest('button')) demoMessage(e.target.closest('button')===$('#demo-actions button')?'demo.scan':'demo.add');});
 $('#tray-menu').addEventListener('keydown',e=>{
   if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return;
-  const items=$$('#tray-menu button');
+  const items=$$('#tray-menu button').filter(b => b.getClientRects().length);
   const current=items.indexOf(document.activeElement);
   const next=e.key==='Home'?0:e.key==='End'?items.length-1:(current+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;
   e.preventDefault();items[next].focus();
 });
-$('#tray-menu').addEventListener('click',e=>{ const action=e.target.closest('[data-act]')?.dataset.act; if(!action)return;$('#tray-menu').classList.remove('is-open');if(action==='settings')openDemoSettings();else if(action==='quit'){setFlyout(false);demoMessage('demo.quit');}else demoMessage('demo.scan'); });
+$('#tray-menu').addEventListener('click',e=>{
+  const style=e.target.closest('[data-menu-style]')?.dataset.menuStyle;
+  const action=e.target.closest('[data-act]')?.dataset.act;
+  if(!action && !style) return;
+  $('#tray-menu').classList.remove('is-open');
+  if(style) { trayStyle=style; renderDemo(); }
+  else if(action==='settings') openDemoSettings();
+  else if(action==='quit') { setFlyout(false); demoMessage(isMac() ? 'demo.mac.quit' : 'demo.quit'); }
+  else demoMessage('demo.scan');
+});
 $('#demo-reset').addEventListener('click',()=>{
   devices=initialDevices();selected='mouse';trayStyle='capsule';priority='mouse';low=20;alertLevels.clear();
+  macLayout='stacked';syncSegments('#mac-layout','layout',macLayout);
+  $('#tb-position').value='tray';setTaskbarPosition('tray');setTaskbarBackdrop(false);
   $('#prio-sel').value='mouse';syncSegments('#low-seg','low',low);setDemoTheme(root.dataset.theme);
   $('#glass-range').value=25;$('#glass-range').dispatchEvent(new Event('input'));$('#toast').classList.remove('is-open');
   renderDemo();setFlyout(true);demoMessage('demo.resetDone');
@@ -230,7 +319,13 @@ $$('[data-mb-layout]').forEach(b=>b.addEventListener('click',()=>{
 $('#mb-tray').addEventListener('click',()=>$('#mb-tip').classList.toggle('is-open'));
 $('#mb-tray').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('#mb-tip').classList.toggle('is-open');}});
 $('#mb-tray').addEventListener('blur',()=>$('#mb-tip').classList.remove('is-open'));
-$('#mb-backdrop').addEventListener('click',e=>{const b=e.currentTarget;const on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);$('#mb-widget').dataset.backdrop=on;$('#tb-widget').dataset.backdrop=on;});
+function setTaskbarBackdrop(on) {
+  for (const id of ['mb-backdrop','tb-backdrop']) $('#'+id).setAttribute('aria-pressed',on);
+  for (const id of ['mb-widget','tb-widget']) $('#'+id).dataset.backdrop=on;
+}
+for (const id of ['mb-backdrop','tb-backdrop']) {
+  $('#'+id).addEventListener('click',e=>setTaskbarBackdrop(e.currentTarget.getAttribute('aria-pressed')!=='true'));
+}
 $$('#pv-icons button').forEach(b=>b.addEventListener('click',()=>{ $('#pv-icon').innerHTML=icon(b.dataset.icon); $$('#pv-icons button').forEach(el=>{el.classList.toggle('is-active',el===b);el.setAttribute('aria-pressed',el===b);}); }));
 $$('#pv-colors button').forEach(b=>b.addEventListener('click',()=>{ $('#pv-icon').style.color=b.dataset.color;$('#pv-hex').textContent=b.dataset.color;$$('#pv-colors button').forEach(el=>{el.classList.toggle('is-active',el===b);el.setAttribute('aria-pressed',el===b);}); }));
 onSegment('#pv-tabs','pv',(value,b)=>{
@@ -254,10 +349,10 @@ document.addEventListener('keydown',e=>{
     const typingOutsideDesk = !deskFocused && active && ['INPUT','TEXTAREA','SELECT'].includes(active.tagName);
     languageMenu(false);
     $('#tray-menu').classList.remove('is-open');
-    $('#tray-tip').classList.remove('is-open');
+    hideTrayTip();
     $('#mb-tip').classList.remove('is-open');
     if(languageOpen) $('#lang-btn').focus();
-    else if(trayMenuOpen) $('#tray-icon').focus();
+    else if(trayMenuOpen) { $('#tray-icon').focus(); hideTrayTip(); }
     else if(!typingOutsideDesk && (deskFocused || !active || active === document.body)) {
       setFlyout(false);
       if(panelFocused) $('#tray-icon').focus();
@@ -306,12 +401,24 @@ async function loadRelease(){
     if(!/^v\d+\.\d+\.\d+$/.test(release.tag_name))return;
     $('#version-text').textContent=release.tag_name;
     $('#version-pill').href=REPO+'/releases/tag/'+release.tag_name;
-    const asset=release.assets.find(a=>a.name==='WirelessDeviceBatteryMonitor-'+release.tag_name+'.exe');
-    if(!asset)return;
-    const url=new URL(asset.browser_download_url);
-    if(url.protocol!=='https:' || url.hostname!=='github.com' || !url.pathname.toLowerCase().startsWith('/zgmfx01a/wireless-device-battery-monitor/releases/download/'))return;
-    $('#download-btn').href=url.href;
-    if(asset.size>0)$('#dl-meta').textContent=(asset.size/1024/1024).toFixed(1)+' MB';
+    const names = {
+      windows:'WirelessDeviceBatteryMonitor-'+release.tag_name+'.exe',
+      macos:'WirelessDeviceBatteryMonitor-macOS-'+release.tag_name+'.dmg'
+    };
+    $$('[data-download]').forEach(link => {
+      const name = names[link.dataset.download];
+      const path = '/zgmfx01a/wireless-device-battery-monitor/releases/download/'+release.tag_name+'/'+name;
+      const asset = release.assets.find(a => a.name === name &&
+        a.browser_download_url.toLowerCase() === 'https://github.com'+path.toLowerCase());
+      if (!asset) return;
+      link.href=asset.browser_download_url;
+      if (asset.size > 0) {
+        const size = document.createElement('small');
+        size.className = 'asset-size';
+        size.textContent = (asset.size/1024/1024).toFixed(1)+' MB';
+        link.append(size);
+      }
+    });
   }catch{/* Offline, rate-limited or blocked: the Releases link remains usable. */}
 }
 const browserLang = (navigator.language || '').toLowerCase();
@@ -320,5 +427,12 @@ $('#av-num').textContent='19';$('#av-fill').style.width='19%';
 syncSegments('#low-seg','low',low);
 setLanguage(['zh','en','ru'].includes(preferred)?preferred:'zh');
 setTheme(root.dataset.theme);
+setPlatform(platform);
+$$('[data-download]').forEach(link => {
+  const preferred = link.dataset.download === platform;
+  link.classList.toggle('btn-primary',preferred);
+  link.classList.toggle('btn-ghost',!preferred);
+  if(preferred) link.parentElement.prepend(link);
+});
 setFlyout(true);
 loadRelease();

@@ -4,7 +4,7 @@
 
 # Wireless Device Battery Monitor
 
-**Your mouse, keyboard, and headset batteries — right on the taskbar.**
+**Mouse, keyboard, and headset batteries at a glance on the Windows taskbar or macOS menu bar.**
 
 No more opening driver apps one by one, or remembering to charge only after a peripheral dies.
 
@@ -12,18 +12,19 @@ No more opening driver apps one by one, or remembering to charge only after a pe
 
 [![Latest Release](https://img.shields.io/github/v/release/ZGMFX01A/Wireless-Device-Battery-Monitor?display_name=tag&sort=semver&style=flat-square)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![macOS](https://img.shields.io/badge/macOS-13%2B-555?style=flat-square&logo=apple&logoColor=white)](#macos)
 [![Downloads](https://img.shields.io/github/downloads/ZGMFX01A/Wireless-Device-Battery-Monitor/total?label=Downloads&logo=github&style=flat-square)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-orange?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/ZGMFX01A/Wireless-Device-Battery-Monitor?style=flat-square&logo=github)](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/stargazers)
 <br/>
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![GUI Framework](https://img.shields.io/badge/GUI-GPUI%20(Direct3D)-black?style=flat-square&logo=windows&logoColor=white)](https://github.com/zed-industries/zed)
+[![GUI Framework](https://img.shields.io/badge/GUI-GPUI-black?style=flat-square)](https://github.com/zed-industries/zed)
 
 [简体中文](README.md) | **English** | [Русский](README.ru.md)
 
 <br/>
 
-[**⬇ Download for Windows**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Product website](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [What's new](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Report an issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
+[**⬇ Download for Windows / macOS**](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Product website](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/) &nbsp;·&nbsp; [What's new](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases) &nbsp;·&nbsp; [Report an issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues)
 
 <sub>[Highlights](#features) · [Preview](#preview) · [Quick Start](#quick-start) · [Devices](#devices) · [Compatible Mode](#compatible-mode) · [FAQ](#faq)</sub>
 
@@ -36,6 +37,8 @@ No more opening driver apps one by one, or remembering to charge only after a pe
 <a id="preview"></a>
 
 ## 🖼️ At a Glance
+
+These screenshots show Windows. Try the macOS menu bar in the [interactive demo](https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/#demo).
 
 <div align="center">
 
@@ -76,13 +79,13 @@ No more opening driver apps one by one, or remembering to charge only after a pe
   <tr>
     <td width="50%" valign="top">
       <h3>🔋 Battery at a glance</h3>
-      One tray icon, four styles: capsule, vertical bar, number, or ring.<br/>
+      Four battery icon styles in the tray or menu bar: capsule, vertical bar, number, or ring.<br/>
       Prioritize your mouse, your keyboard, or whichever device is <b>lowest</b>.
     </td>
     <td width="50%" valign="top">
-      <h3>📌 Several devices, side by side on the taskbar</h3>
-      Click the pin on a card to show multiple devices on the taskbar at once.<br/>
-      Place them left of the tray or left of the taskbar; add a translucent backdrop for transparent taskbars.
+      <h3>📌 Pin the devices you want to see</h3>
+      On Windows, pin devices to the taskbar widget next to the tray or at the left of the taskbar, with an optional translucent backdrop.<br/>
+      On macOS, pin online devices to the top menu bar. Two or more use a multi-device strip.
     </td>
   </tr>
   <tr>
@@ -105,14 +108,14 @@ No more opening driver apps one by one, or remembering to charge only after a pe
     </td>
     <td width="50%" valign="top">
       <h3>🌙 Quiet in the background, honest readings</h3>
-      Monitoring continues with the panel closed; UI resources are freed after about 30 seconds idle.<br/>
+      Monitoring continues when you close the panel. On Windows, the UI process exits about 30 seconds after closing.<br/>
       If a battery can't be read, it says so — “unknown” never becomes 0%.
     </td>
   </tr>
 </table>
 
 > [!TIP]
-> Hover over the tray icon to see device names, category icons, and color-coded battery levels; right-click for Settings, Refresh Now, or Quit. When a shared 2.4 GHz receiver can't identify the connected model, it shows the receiver's name and icon.
+> Hover over the tray or menu bar icon to see device names, category icons, and color-coded battery levels; right-click for Settings, Refresh Now, or Quit. When a shared 2.4 GHz receiver can't identify the connected model, it shows the receiver's name and icon.
 
 <br/>
 
@@ -121,6 +124,8 @@ No more opening driver apps one by one, or remembering to charge only after a pe
 <a id="quick-start"></a>
 
 ## 🚀 Three Steps to Start
+
+### Windows
 
 **For 64-bit Windows 10 / 11.** A single portable executable — nothing to install.
 
@@ -140,6 +145,33 @@ No more opening driver apps one by one, or remembering to charge only after a pe
 - After moving or renaming the executable, enable “Start with Windows” again to update the same startup entry to the current path; disabling it removes that entry.
 
 </details>
+
+### macOS
+
+**Requires macOS 13 Ventura or later.** The Universal disk image supports Apple silicon (arm64) and Intel (x86_64).
+
+These steps apply to releases with a DMG asset. If the latest release only has an EXE, the macOS package has not been published there yet.
+
+1. **Install and open** — Download `WirelessDeviceBatteryMonitor-macOS-vX.Y.Z.dmg` from [Releases](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases). Open the disk image, drag `WirelessDeviceBatteryMonitor.app` to Applications, launch it from there, and eject the disk image.
+2. **Connect devices and grant access as needed** — Pair and connect Bluetooth devices in System Settings → Bluetooth before adding them in the app. If the panel shows a permission banner, go to System Settings → Privacy & Security and allow Input Monitoring for affected HID receivers or Bluetooth access for Bluetooth battery reads, then rescan.
+3. **Use the top menu bar** — Left-click to open or close the panel below the icon, hover for the battery card, or right-click to refresh, rescan, open settings, change icon style, or quit. Pin devices from their cards: one pinned online device uses the selected battery icon; with two or more, choose Compact Stacked (icon above) or Single Row (icon on the left) under Menu Bar Layout.
+4. **Start at login (optional)** — Enable Launch at Startup in the app. It creates a per-user LaunchAgent in `~/Library/LaunchAgents/`. If you move the app, re-enable the setting to update the launch path.
+
+If macOS blocks the first launch, confirm the disk image came from the official release and follow the app-specific prompt under Privacy & Security. If battery alerts do not appear, check that macOS allows notifications for the app.
+
+### Read-only diagnostics
+
+Quit the app and the vendor utility, then replace `0c45:fdfd` with your device’s `VID:PID`. These commands enumerate HID interfaces; add `--probe` to run audited read-only battery queries. See the [device information guide](docs/device-support.md#english) for more options.
+
+**Windows**
+```powershell
+.\WirelessDeviceBatteryMonitor.exe --diag 0c45:fdfd | Out-Host
+```
+
+**macOS**
+```sh
+/Applications/WirelessDeviceBatteryMonitor.app/Contents/MacOS/WirelessDeviceBatteryMonitor --diag 0c45:fdfd
+```
 
 <br/>
 
@@ -163,7 +195,7 @@ Mice, keyboards, and headsets, over 2.4 GHz receivers and Bluetooth. **Support f
 | Other wireless mice and keyboards | Selected MCHOSE, AULA, KYSONA, Weikav / NUT75, and ARDOR GAMING devices, depending on the model and connection mode. |
 | Wireless headsets | Selected Logitech, Razer, ASUS ROG, MCHOSE, and HyperX models. HyperX covers Cloud II / II Core, III / III S, Alpha / Alpha 2, Flight / Flight S, Stinger Core, and Core Wireless on specific USB receivers. |
 | HyperX wireless mice | Pulsefire Haste, Haste 2 / Core / Mini, and Dart on specific receivers; the original Haste also supports USB cable mode. |
-| Bluetooth mice, keyboards, headphones, and more | Devices paired and connected in Windows that expose a readable battery level to the system. |
+| Bluetooth mice, keyboards, headphones, and more | Paired and connected devices that expose a readable battery level. |
 
 Changing a device's connection mode can also affect battery availability. For example, a keyboard's 2.4 GHz and Bluetooth modes require separate compatibility checks. Charging status and battery accuracy depend on the information provided by the device; some devices report a battery level without reporting whether they are charging.
 
@@ -211,10 +243,10 @@ Compatible mode also has a second switch, **Probe unknown devices** (off by defa
 ## 💬 FAQ
 
 <details>
-<summary><b>Why is there only an EXE on the releases page?</b></summary>
+<summary><b>Which file should I download?</b></summary>
 <br/>
 
-Download the EXE directly. Build records and checksum files are kept in GitHub Actions artifacts, and the signature information needed by the updater is stored in the release notes, keeping the download list short. Versions that checked for updates using a separate JSON attachment need one manual download from the releases page; subsequent updates can be checked from within the app.
+Download the portable EXE for Windows or the Universal DMG for macOS. Older releases may have only an EXE. Build records and checksum files are kept in GitHub Actions artifacts, and the signature information needed by the updater is stored in the release notes, keeping the download list short. Versions that checked for updates using a separate JSON attachment need one manual download from the releases page; subsequent updates can be checked from within the app.
 
 </details>
 
@@ -222,7 +254,7 @@ Download the EXE directly. Build records and checksum files are kept in GitHub A
 <summary><b>Why does no window appear at startup?</b></summary>
 <br/>
 
-The app starts in the system tray. Click its battery icon to open the panel. Closing the panel keeps monitoring active; choose “Quit” from the tray's right-click menu to stop the app.
+Click the battery icon in the Windows notification area or the top macOS menu bar to open the panel. Closing the panel keeps monitoring active. To stop the app, choose Quit from the icon’s right-click menu.
 
 </details>
 
@@ -232,7 +264,7 @@ The app starts in the system tray. Click its battery icon to open the panel. Clo
 
 With automatic updates enabled, the app periodically checks for new versions. A temporary connection failure is retried later and does not interrupt battery monitoring. It contacts GitHub first, then automatically tries the GH-Proxy fallback download service if the connection fails. The fallback receives requests for public release information and application files only; it does not receive your device list or local settings.
 
-Interrupted or canceled downloads can resume when retried. The app replaces the executable only after signature and integrity checks pass. It keeps the previous file before updating and attempts to roll back if the new version fails to start. The app remains a portable, single-file executable.
+Interrupted or canceled downloads can resume when retried. On Windows, the app replaces the executable only after signature and integrity checks pass. It keeps the previous file before updating and attempts to roll back if the new version fails to start. The app remains a portable, single-file executable. On macOS, the updater verifies the disk image before replacing the installed app bundle.
 
 </details>
 
@@ -252,7 +284,7 @@ When Windows re-enumerates a supported receiver-connected keyboard, the app sear
 <summary><b>What does the tray show when a device sleeps or disconnects?</b></summary>
 <br/>
 
-Readings come from the device or Windows. When a device is disconnected or its battery cannot be read, the app explains the status instead of presenting an unknown value as 0%; a reported 0% can still be a valid reading. If a device goes to sleep or disconnects and a read fails, it is excluded from tray battery selection, allowing the tray to show the remaining online devices.
+Readings come from the device or the operating system. When a device is disconnected or its battery cannot be read, the app explains the status instead of presenting an unknown value as 0%; a reported 0% can still be a valid reading. If a device goes to sleep or disconnects and a read fails, it is excluded from tray battery selection, allowing the tray to show the remaining online devices.
 
 </details>
 
@@ -260,7 +292,7 @@ Readings come from the device or Windows. When a device is disconnected or its b
 <summary><b>Why does a connected Bluetooth device have no battery level?</b></summary>
 <br/>
 
-A successful connection does not guarantee a readable battery level. Some peripherals use vendor-specific reporting or do not expose battery data to Windows, so a percentage may be unavailable.
+A successful connection does not guarantee a readable battery level. Some peripherals use vendor-specific reporting or do not expose readable battery data to the system, so a percentage may be unavailable.
 
 </details>
 
@@ -284,7 +316,7 @@ Mice are detected automatically through supported receivers. You can currently b
 <summary><b>Why does the frosted background look different from the screenshots?</b></summary>
 <br/>
 
-Wallpaper, Windows version, system transparency settings, display scaling, and graphics hardware can all affect the appearance. Adjust transparency in settings; text and battery numbers remain opaque.
+Wallpaper, operating system version, system transparency settings, display scaling, and graphics hardware can all affect the appearance. Adjust transparency in settings; text and battery numbers remain opaque.
 
 </details>
 
@@ -294,7 +326,7 @@ Wallpaper, Windows version, system transparency settings, display scaling, and g
 
 ## 📮 Feedback and License
 
-When reporting an [issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues), include the app version, Windows version, full device model, connection mode, and steps to reproduce. Screenshots can help; cover personal information before posting them publicly.
+When reporting an [issue](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/issues), include the app version, Windows or macOS version, full device model, connection mode, and steps to reproduce. Screenshots can help; cover personal information before posting them publicly.
 
 This project uses a custom license for personal learning and non-commercial use only. Commercial use requires prior explicit written permission from the copyright owner. See [LICENSE](LICENSE) for the full terms.
 

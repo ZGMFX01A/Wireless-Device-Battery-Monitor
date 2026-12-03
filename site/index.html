@@ -7,11 +7,11 @@ See LICENSE in the repository root for the full terms. -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>无线设备电量监控 · Wireless Device Battery Monitor</title>
-  <meta name="description" content="鼠标、键盘、耳机与手柄的电量，抬眼就在 Windows 任务栏。Rust + GPUI 原生托盘小工具，支持 2.4G 接收器与蓝牙。">
+  <meta name="description" data-i18n-attr="content:meta.description" content="鼠标、键盘、耳机与手柄的电量，抬眼就在 Windows 10/11 任务栏或 macOS 菜单栏。Rust + GPUI 原生应用，支持 2.4G 接收器与蓝牙。">
   <meta name="theme-color" content="#090c0e" id="meta-theme">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Wireless Device Battery Monitor">
-  <meta property="og:description" content="Mouse, keyboard, headset and gamepad battery — right on your Windows taskbar.">
+  <meta property="og:description" content="Mouse, keyboard, headset and gamepad battery — on your Windows 10/11 taskbar or macOS menu bar.">
   <meta property="og:image" content="https://zgmfx01a.github.io/Wireless-Device-Battery-Monitor/assets/logo-192.png">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/logo-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/logo-192.png">
@@ -141,17 +141,20 @@ See LICENSE in the repository root for the full terms. -->
       <div class="container hero-copy">
         <a class="pill reveal" id="version-pill" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases" target="_blank" rel="noopener noreferrer">
           <span class="pill-dot"></span>
-          <span id="version-text">Windows</span>
+          <span id="version-text">Windows / macOS</span>
           <span class="pill-sep"></span>
-          <span data-i18n="hero.badge">便携版 · x64</span>
+          <span data-i18n="hero.badge">原生桌面应用</span>
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
         </a>
         <h1 class="hero-title reveal"><span data-i18n="hero.title.line1">外设电量，</span><br><span data-i18n="hero.title.line2">一眼就有数。</span></h1>
-        <p class="hero-sub reveal" data-i18n="hero.sub">鼠标、键盘、耳机与手柄。把受支持设备的电量留在 Windows 任务栏，让专注不被打断。</p>
+        <p class="hero-sub reveal" data-i18n="hero.sub">鼠标、键盘、耳机与手柄。在 Windows 任务栏或 macOS 菜单栏查看受支持设备的电量。</p>
         <div class="hero-cta reveal">
-          <a class="btn btn-primary" id="download-btn" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-primary" data-download="windows" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener noreferrer">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3 5.5l7.4-1v7H3v-6zm0 13l7.4 1v-7H3v6zm8.3 1.1L21 21v-8.4h-9.7v7zm0-15.2v7.1H21V3l-9.7 1.4z"/></svg>
             <span data-i18n="hero.download">下载 Windows 版</span>
+          </a>
+          <a class="btn btn-ghost" data-download="macos" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener noreferrer">
+            <span data-i18n="hero.download.mac">下载 macOS 版</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor" target="_blank" rel="noopener noreferrer">
             <span data-i18n="hero.github">查看源代码</span>
@@ -159,14 +162,13 @@ See LICENSE in the repository root for the full terms. -->
           </a>
         </div>
         <p class="hero-meta reveal">
-          <span data-i18n="hero.meta">Windows 10 / 11 · x64 · 单文件免安装</span>
-          <span class="dl-meta" id="dl-meta"></span>
+          <span data-i18n="hero.meta">Windows 10 / 11 · x64 EXE　/　macOS 13+ · Universal DMG</span>
         </p>
       </div>
 
       <!-- 视觉舞台：交互演示 / 实机截图 -->
       <div class="container stage-wrap reveal" id="demo">
-        <div class="seg stage-tabs" role="tablist" aria-label="Stage">
+        <div class="seg stage-tabs" role="tablist" data-i18n-attr="aria-label:stage.tabs">
           <button role="tab" class="seg-item is-active" aria-selected="true" id="tab-demo" aria-controls="stage-demo" data-stage="demo" data-i18n="stage.demo">交互演示</button>
           <button role="tab" class="seg-item" aria-selected="false" id="tab-shots" aria-controls="stage-shots" tabindex="-1" data-stage="shots" data-i18n="stage.shots">实机截图</button>
         </div>
@@ -174,16 +176,22 @@ See LICENSE in the repository root for the full terms. -->
         <div class="stage spot" id="stage">
           <!-- 交互式迷你桌面 -->
           <div class="stage-pane is-active" data-pane="demo" id="stage-demo" role="tabpanel" aria-labelledby="tab-demo">
-            <div class="demo">
+            <div class="desk-toolbar">
+              <div class="seg seg-sm platform-switch" role="group" data-i18n-attr="aria-label:demo.platform">
+                    <button class="seg-item is-active" data-platform="windows" aria-pressed="true">Windows</button>
+                    <button class="seg-item" data-platform="macos" aria-pressed="false">macOS</button>
+                  </div>
+            </div>
+            <div class="demo" id="demo-desktop" data-platform="windows">
               <div class="desk" id="desk" data-dtheme="dark">
                 <div class="wallpaper" aria-hidden="true"><i></i><i></i><i></i></div>
                 <p class="desk-hint" id="desk-hint" role="status" data-i18n="demo.hint">试着点击托盘图标，或拖动右侧电量滑块。</p>
 
                 <!-- 模拟 Flyout 设备面板（还原自 GPUI 界面） -->
-                <div class="flyout is-open" id="flyout" aria-label="Device Battery demo">
+                <div class="flyout is-open" id="flyout" role="region" aria-labelledby="fly-title">
                   <div class="fly-head">
                     <span class="fly-dot"></span>
-                    <span class="fly-title" data-app="app.header_title">无线设备电量</span>
+                    <span class="fly-title" id="fly-title" data-app="app.header_title">无线设备电量</span>
                     <span class="fly-ver" id="fly-ver">DEMO</span>
                     <span class="fly-tools">
                       <button class="fly-tool" id="fly-refresh" data-app-attr="title:tray.menu.refresh_now"><svg class="ico i-refresh" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg></button>
@@ -203,8 +211,17 @@ See LICENSE in the repository root for the full terms. -->
                 <div class="tray-tip" id="tray-tip" role="tooltip"></div>
                 <!-- 托盘右键菜单 -->
                 <div class="tray-menu" id="tray-menu" role="menu">
+                  <div id="mac-menu-devices" class="mac-menu-devices" data-mac hidden></div>
                   <button role="menuitem" data-act="refresh" data-app="tray.menu.refresh_now">立即刷新</button>
+                  <button data-mac hidden role="menuitem" data-act="scan" data-app="action.scan">重新扫描</button>
                   <button role="menuitem" data-act="settings" data-app="tray.settings">设置</button>
+                  <details class="menu-styles" data-mac hidden>
+                    <summary data-app="tray.style">图标样式</summary>
+                    <button role="menuitemradio" aria-checked="true" data-menu-style="capsule" data-app="settings.tray_style.capsule">胶囊</button>
+                    <button role="menuitemradio" aria-checked="false" data-menu-style="vertical" data-app="settings.tray_style.vertical">竖向</button>
+                    <button role="menuitemradio" aria-checked="false" data-menu-style="number" data-app="settings.tray_style.number">纯数字</button>
+                    <button role="menuitemradio" aria-checked="false" data-menu-style="circle" data-app="settings.tray_style.circle">圆环</button>
+                  </details>
                   <hr>
                   <button role="menuitem" data-act="quit" data-app="tray.quit">退出</button>
                 </div>
@@ -220,31 +237,45 @@ See LICENSE in the repository root for the full terms. -->
 
                 <!-- Windows 11 任务栏 -->
                 <div class="taskbar">
-                  <div class="tb-center" aria-hidden="true">
-                    <span class="tb-app tb-start"><i></i><i></i><i></i><i></i></span>
-                    <span class="tb-app tb-search"></span>
-                    <span class="tb-app tb-a1"></span>
-                    <span class="tb-app tb-a2"></span>
-                    <span class="tb-app tb-a3"></span>
+                  <div class="mac-menus" data-mac hidden aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M17.9 12.5c0-2 1.6-3 1.7-3.1a4.3 4.3 0 0 0-3.4-1.8c-1.5-.2-2.8.8-3.6.8-.7 0-1.9-.8-3.1-.8A4.5 4.5 0 0 0 5.7 10c-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.8 2.3 1.2-.1 1.6-.7 3.1-.7s1.9.7 3.1.7 2-1.1 2.7-2.2a9.3 9.3 0 0 0 1.3-2.6 4.4 4.4 0 0 1-1.9-4.1ZM15.5 6.1a4.2 4.2 0 0 0 1-3.1c-1 .1-2.2.7-2.9 1.5a4 4 0 0 0-1 3c1.1.1 2.2-.6 2.9-1.4Z"/></svg>
+                    <b>Finder</b><span data-i18n="demo.mac.file">文件</span><span data-i18n="demo.mac.edit">编辑</span>
+                  </div>
+                  <div class="tb-center" data-win>
+                    <span class="tb-app tb-start" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                    <span class="tb-app tb-search" aria-hidden="true"></span>
+                    <span class="tb-app tb-a1" aria-hidden="true"></span>
+                    <span class="tb-app tb-a2" aria-hidden="true"></span>
+                    <span class="tb-app tb-a3" aria-hidden="true"></span>
                   </div>
                   <div class="tb-right">
-                    <div class="tb-widget" id="tb-widget" data-layout="stacked"></div>
-                    <span class="tb-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg></span>
+                    <div class="tb-widget" id="tb-widget" data-win data-layout="stacked"></div>
+                    <span class="tb-chevron" data-win aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg></span>
                     <button class="tray-icon" id="tray-icon" aria-describedby="tray-tip" data-i18n-attr="aria-label:demo.trayAria"></button>
                     <span class="tb-sys" aria-hidden="true">
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r=".8" fill="currentColor"/></svg>
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
                     </span>
-                    <span class="tb-clock" aria-hidden="true"><b id="tb-time">22:16</b><small id="tb-date">2026/11/30</small></span>
+                    <span class="tb-clock" aria-hidden="true"><b id="tb-time">22:16</b><small id="tb-date" data-win>2026/11/30</small></span>
                   </div>
+                </div>
+                <div class="mac-dock" data-mac hidden aria-hidden="true">
+                  <span class="dock-finder">◡</span><span class="dock-web">◈</span><span class="dock-music">♫</span><span class="dock-settings">⚙</span>
+                  <span class="dock-app"><img src="assets/logo-32.png" width="22" height="22" alt=""></span>
                 </div>
               </div>
 
               <!-- 模拟控制台 -->
-              <aside class="console" aria-label="Simulator">
+              <aside class="console" aria-labelledby="console-title">
                 <div class="console-head">
-                  <span class="console-title" data-i18n="demo.console">试试你的桌面</span>
+                  <span class="console-title" id="console-title" data-i18n="demo.console">试试你的桌面</span>
                   <button class="text-btn" id="demo-reset" data-i18n="demo.reset">重置</button>
+                </div>
+                <div class="field console-platform">
+                  <div class="seg seg-sm platform-switch" role="group" data-i18n-attr="aria-label:demo.platform">
+                    <button class="seg-item is-active" data-platform="windows" aria-pressed="true">Windows</button>
+                    <button class="seg-item" data-platform="macos" aria-pressed="false">macOS</button>
+                  </div>
                 </div>
                 <div class="field">
                   <label class="field-label" data-i18n="demo.device">设备</label>
@@ -257,10 +288,17 @@ See LICENSE in the repository root for the full terms. -->
                 <div class="field field-row">
                   <button class="toggle" id="charge-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.charging">充电中</span></button>
                   <button class="toggle" id="offline-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.offline">离线</span></button>
-                  <button class="toggle" id="pin-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.pin">固定到任务栏</span></button>
+                  <button class="toggle" id="pin-btn" aria-pressed="false"><span class="toggle-knob"></span><span id="pin-label">固定到任务栏</span></button>
+                </div>
+                <div class="field console-layout" data-mac hidden>
+                  <div class="field-label" id="mac-layout-label" data-app="mac.layout.title">菜单栏多设备排列</div>
+                  <div class="seg seg-sm" id="mac-layout" role="group" aria-labelledby="mac-layout-label">
+                    <button class="seg-item is-active" aria-pressed="true" data-layout="stacked" data-app="mac.layout.stacked">紧凑双行（图标在上）</button>
+                    <button class="seg-item" aria-pressed="false" data-layout="inline" data-app="mac.layout.inline">单行横排（图标在左）</button>
+                  </div>
                 </div>
                 <details class="demo-details"><summary data-i18n="demo.more">调整外观与提醒</summary><div class="field">
-                  <label class="field-label" data-app="settings.tray_style.title">托盘图标样式</label>
+                  <label class="field-label" id="style-label">托盘图标样式</label>
                   <div class="seg seg-sm" id="style-seg">
                     <button class="seg-item is-active" aria-pressed="true" data-style="capsule" data-app="settings.tray_style.capsule">胶囊</button>
                     <button class="seg-item" aria-pressed="false" data-style="vertical" data-app="settings.tray_style.vertical">竖向</button>
@@ -269,7 +307,7 @@ See LICENSE in the repository root for the full terms. -->
                   </div>
                 </div>
                 <div class="field">
-                  <label class="field-label" for="prio-sel" data-app="settings.tray_priority.title">多设备显示优先级</label>
+                  <label class="field-label" for="prio-sel" id="prio-label">多设备显示优先级</label>
                   <div class="select-wrap">
                     <select id="prio-sel" class="select">
                       <option value="mouse" data-app="settings.tray_priority.mouse_first">优先鼠标</option>
@@ -300,6 +338,16 @@ See LICENSE in the repository root for the full terms. -->
                   <label class="field-label" for="glass-range"><span data-app="settings.glass.title">磨砂通透度</span><output id="glass-out">25</output></label>
                   <input type="range" id="glass-range" min="0" max="100" step="5" value="25" class="range">
                 </div>
+                <div class="field" data-win>
+                  <label class="field-label" for="tb-position" data-app="settings.taskbar_position.title">任务栏小组件位置</label>
+                  <div class="select-wrap"><select id="tb-position" class="select">
+                    <option value="tray" data-app="settings.taskbar_position.tray_left">托盘左侧</option>
+                    <option value="left" data-app="settings.taskbar_position.taskbar_left">任务栏左侧</option>
+                  </select></div>
+                </div>
+                <div class="field" data-win>
+                  <button class="toggle" id="tb-backdrop" aria-pressed="false"><span class="toggle-knob"></span><span data-app="settings.taskbar_backdrop.title">任务栏文字底框</span></button>
+                </div>
                 </details><p class="console-note" data-i18n="demo.note">交互模拟，不访问硬件。示例设备不代表所有连接模式均受支持。</p>
               </aside>
             </div>
@@ -308,6 +356,7 @@ See LICENSE in the repository root for the full terms. -->
           <!-- 实机截图 -->
           <div class="stage-pane" data-pane="shots" id="stage-shots" role="tabpanel" aria-labelledby="tab-shots" hidden>
             <div class="shots">
+              <p class="shots-platform" data-i18n="shots.platform">Windows 实机截图</p>
               <figure class="shot">
                 <div class="shot-frame"><img class="theme-shot" data-shot="flyout" src="assets/shots/preview-dark-flyout.png" width="380" height="540" alt="" loading="lazy"></div>
                 <figcaption data-i18n="shots.flyout">单击托盘图标弹出设备面板：大号电量、连接状态与更新时间。</figcaption>
@@ -350,7 +399,7 @@ See LICENSE in the repository root for the full terms. -->
           <article class="card spot reveal b-dev">
             <div class="card-copy">
               <h3 data-i18n="f.dev.t">2.4G 与蓝牙，一个面板看全</h3>
-              <p data-i18n="f.dev.d">受支持的 2.4G 接收器、标准 BLE 电量服务与经典蓝牙耳机，集中查看。</p>
+              <p data-i18n="f.dev.d">集中查看受支持的 2.4G 接收器和可读取电量的蓝牙设备。型号与连接方式决定能否读取。</p>
             </div>
             <div class="viz orbit" aria-hidden="true">
               <div class="orbit-ring r1"></div>
@@ -375,8 +424,8 @@ See LICENSE in the repository root for the full terms. -->
           <!-- 任务栏固定 -->
           <article class="card spot reveal b-task">
             <div class="card-copy">
-              <h3 data-i18n="f.task.t">不止一台，也不挤在一起。</h3>
-              <p data-i18n="f.task.d">将多台设备固定到任务栏。切换横排或上下排列，可选半透明底框；全屏时自动隐藏。</p>
+              <h3 data-i18n="f.task.t">任务栏与菜单栏，各有其位</h3>
+              <p data-i18n="f.task.d">Windows 任务栏小组件可切换位置、排列和文字底框，全屏时隐藏。macOS 把在线设备固定在顶部菜单栏：图标在上的紧凑双行，或图标在左的单行横排。</p>
             </div>
             <div class="viz mini-bar" id="viz-task">
               <div class="mb-bar">
@@ -444,12 +493,12 @@ See LICENSE in the repository root for the full terms. -->
           <article class="card spot reveal b-native">
             <div class="card-copy">
               <h3 data-i18n="f.native.t">Rust + GPUI，原生而安静</h3>
-              <p data-i18n="f.native.d">Rust + GPUI 原生界面，Win32 / GDI 托盘与提示。支持开机自启，面板按需启动，关闭约 30 秒后释放界面进程。</p>
+              <p data-i18n="f.native.d">Rust + GPUI 原生界面：Windows 使用 Win32 / GDI 托盘和提示，macOS 使用 AppKit 菜单栏。两端均可自启动；Windows 的界面进程在关闭面板约 30 秒后退出。</p>
             </div>
             <div class="viz native-viz">
               <div class="stats">
                 <div class="stat"><b class="count" data-to="3">3</b><span data-i18n="f.native.s1">种界面语言</span></div>
-                <div class="stat"><b class="count" data-to="1">1</b><span data-i18n="f.native.s2">个 EXE，免安装</span></div>
+                <div class="stat"><b class="count" data-to="2">2</b><span data-i18n="f.native.s2">个原生平台</span></div>
                 <div class="stat"><b class="count" data-to="7">7</b><span data-i18n="f.native.s3">档轮询间隔 5–300 秒</span></div>
               </div>
               <ol class="pipe" id="pipe">
@@ -472,7 +521,7 @@ See LICENSE in the repository root for the full terms. -->
         <header class="sec-head reveal">
           <span class="kicker" data-i18n="pv.kicker">界面预览</span>
           <h2 data-i18n="pv.title">你的桌面，你的光线。</h2>
-          <p data-i18n="pv.sub">查看仓库中的真实界面截图，或拖动分界线对比深浅主题。</p>
+          <p data-i18n="pv.sub">拖动分界线对比 Windows 实机截图的深浅主题。macOS 界面可在上方交互演示中体验。</p>
         </header>
         <div class="preview reveal">
           <div class="seg pv-tabs" role="group" id="pv-tabs" aria-label="Screenshot controls">
@@ -554,6 +603,26 @@ See LICENSE in the repository root for the full terms. -->
         </div>
       </div>
     </section>
+    <section class="section" id="faq">
+      <div class="container">
+        <h2 data-i18n="faq.title">安装与权限</h2>
+        <div class="install-faq">
+          <details>
+            <summary data-i18n="faq.install.q">该下载哪个版本？</summary>
+            <p data-i18n="faq.install.a">Windows 10 / 11（x64）直接运行单文件 EXE。macOS 13 或更新版本使用 Universal DMG，兼容 Apple 芯片和 Intel；打开 DMG 后，把应用拖入「应用程序」再启动。</p>
+          </details>
+          <details>
+            <summary data-i18n="faq.permission.q">为什么 macOS 会提示授权？</summary>
+            <p data-i18n="faq.permission.a">部分 HID 接收器读取电量需要「输入监控」，读取蓝牙设备电量需要「蓝牙」访问权限。如面板提示缺少权限，在「系统设置 → 隐私与安全性」中授权后重新扫描。蓝牙设备请先在系统中配对并连接。</p>
+          </details>
+          <details>
+            <summary data-i18n="faq.launch.q">打开后在哪里找？如何登录时启动？</summary>
+            <p data-i18n="faq.launch.a">在 macOS 顶部菜单栏找到电量图标：单击打开面板，悬停看电量，右键进入菜单。在应用设置中开启「开机自启动」，应用通过当前用户的 LaunchAgent 在登录时启动。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <!-- ============ 页脚 ============ -->

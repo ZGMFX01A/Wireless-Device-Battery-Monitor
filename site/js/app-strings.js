@@ -3,6 +3,14 @@
 // See LICENSE in the repository root for the full terms.
 // Labels from src/ui/strings.rs; order: Chinese, English, Russian.
 const APP_STRINGS = {
+  // macOS overrides the taskbar layout labels in the native settings.
+  "mac.layout.title": ["菜单栏多设备排列", "Menu Bar Layout", "Вид в строке меню"],
+  "mac.layout.stacked": ["紧凑双行（图标在上）", "Compact Stacked", "Компактно (сверху)"],
+  "mac.layout.inline": ["单行横排（图标在左）", "Single Row", "В строку (слева)"],
+  "settings.taskbar_position.title": ["任务栏小组件位置", "Taskbar Widget Position", "Позиция на панели задач"],
+  "settings.taskbar_position.tray_left": ["托盘左侧", "Left of tray", "Слева от трея"],
+  "settings.taskbar_position.taskbar_left": ["任务栏左侧", "Left of taskbar", "Слева на панели"],
+  "tray.style": ["图标样式", "Icon style", "Стиль значка"],
   "settings.tray_priority.bluetooth_first": ["优先蓝牙设备", "Bluetooth First", "Устройство Bluetooth"],
   "action.add_bluetooth": [
     "添加蓝牙设备",
