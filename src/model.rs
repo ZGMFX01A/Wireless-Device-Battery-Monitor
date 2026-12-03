@@ -350,12 +350,14 @@ impl Prefs {
         self.device_appearances.get(self.name_key(d))
     }
     /// 获取设备最终展示的图标，优先采用用户手动指定的图标，否则回落到自动识别。
+    #[cfg(any(windows, test))]
     pub fn device_icon(&self, d: &Descriptor) -> Option<crate::device_display::DeviceIcon> {
         self.device_appearance(d)
             .and_then(|appearance| appearance.icon)
             .or_else(|| crate::device_display::device_icon_in_mode(d, self.engine_mode))
     }
     /// 获取设备自定义的 24-bit RGB 图标颜色（未设置则返回 `None`）。
+    #[cfg(any(windows, test))]
     pub fn device_icon_color(&self, d: &Descriptor) -> Option<u32> {
         self.device_appearance(d)
             .and_then(|appearance| appearance.color)

@@ -167,3 +167,181 @@ jobs:
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
         run: |
           ./scripts/Publish-Release.ps1 -Tag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY -Dist dist
+
+  build-macos:
+    name: Verify and sign the Universal macOS release
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Resolve and validate explicit release identity
+        id: identity
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          PRIVATE_CORE_ACCESS_TOKEN: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          tag=""
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$(printf '%s' "$INPUT_TAG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          fi
+          if [[ -z "$tag" && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo 'An explicit stable vMAJOR.MINOR.PATCH tag is required' >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          IFS=. read -r major minor patch <<< "$version"
+          if (( major > 65535 || minor > 65535 || patch > 65535 )); then
+            echo 'Version field overflow' >&2
+            exit 1
+          fi
+          if [[ ! "$PRIVATE_CORE_ACCESS_TOKEN" =~ [^[:space:]] ]]; then
+            echo 'PRIVATE_CORE_ACCESS_TOKEN is required' >&2
+            exit 1
+          fi
+          if [[ ! "$GPUI_UPDATE_SIGNING_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo 'A 32-byte Ed25519 seed is required in GPUI_UPDATE_SIGNING_KEY' >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'APP_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+
+      - name: Checkout the exact application tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ steps.identity.outputs.tag }}
+          path: mouse-battery
+          persist-credentials: false
+
+      - name: Checkout latest private core
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
+          path: mouse-battery-core
+          token: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the repository-pinned toolchain
+        working-directory: mouse-battery
+        run: |
+          toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+          [[ -n "$toolchain" ]]
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Build signing tool without access to the signing secret
+        id: helper
+        working-directory: mouse-battery
+        run: |
+          cargo build --example release_manifest
+          target_dir="$(cargo metadata --no-deps --locked --format-version 1 | jq -er .target_directory)"
+          signer="$target_dir/debug/examples/release_manifest"
+          [[ -x "$signer" ]]
+          printf 'path=%s\n' "$signer" >> "$GITHUB_OUTPUT"
+
+      - name: Derive the public verification key
+        id: signing
+        env:
+          SIGNER: ${{ steps.helper.outputs.path }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          key="$("$SIGNER" public-key)"
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          printf 'public_key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Check the application and core on macOS
+        working-directory: mouse-battery
+        run: |
+          cargo fmt --check
+          cargo fmt --manifest-path ../mouse-battery-core/Cargo.toml --check
+          cargo clippy --bin mouse-battery-gpui --tests --example release_manifest -- -D warnings
+          cargo clippy -p battery-protocol -- -D warnings
+          cargo test --locked -p battery-protocol
+          cargo test --locked --bin mouse-battery-gpui
+
+      - name: Build the Universal application and disk image
+        working-directory: mouse-battery
+        env:
+          GPUI_UPDATE_PUBLIC_KEY: ${{ steps.signing.outputs.public_key }}
+          WDBM_CODESIGN_IDENTITY: ${{ secrets.WDBM_CODESIGN_IDENTITY }}
+        run: ./scripts/build-macos.sh --version "$APP_VERSION" --arch universal --out-dir dist
+
+      - name: Sign the disk image manifest
+        working-directory: mouse-battery
+        env:
+          SIGNER: ${{ steps.helper.outputs.path }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          "$SIGNER" sign "$APP_VERSION" "dist/WirelessDeviceBatteryMonitor-macOS-v${APP_VERSION}.dmg" dist/gpui-macos.json universal-apple-darwin
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-release
+          path: |
+            mouse-battery/dist/WirelessDeviceBatteryMonitor-macOS-v*.dmg
+            mouse-battery/dist/gpui-macos.json
+            mouse-battery/dist/build-info-macos.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-macos:
+    name: Add the Universal disk image to the release
+    needs: [build, publish, build-macos]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified macOS artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-release
+          path: dist
+
+      - name: Verify and upload the disk image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          name="WirelessDeviceBatteryMonitor-macOS-v${APP_VERSION}.dmg"
+          dmg="dist/$name"
+          info=dist/build-info-macos.json
+          manifest=dist/gpui-macos.json
+          size="$(stat -f%z "$dmg")"
+          checksum="$(shasum -a 256 < "$dmg")"
+          sha256="${checksum%% *}"
+          jq -e --arg name "$name" --arg version "$APP_VERSION" --arg sha "$sha256" --argjson size "$size" '
+            .artifact == $name and .arch == "universal" and .version == $version
+            and .sha256 == $sha and .size == $size
+          ' "$info" >/dev/null
+          jq -e --arg version "$APP_VERSION" --arg sha "$sha256" --argjson size "$size" '
+            .manifest | fromjson | .target == "universal-apple-darwin" and .version == $version
+            and .sha256 == $sha and .size == $size
+          ' "$manifest" >/dev/null
+
+          ref="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object)"
+          while [[ "$(jq -r .type <<< "$ref")" == tag ]]; do
+            tag_sha="$(jq -er .sha <<< "$ref")"
+            ref="$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq .object)"
+          done
+          app_commit="$(jq -er .app_commit "$info")"
+          jq -e --arg sha "$app_commit" '.type == "commit" and .sha == $sha' <<< "$ref" >/dev/null
+
+          gh release upload "$RELEASE_TAG" "$dmg" --clobber
+          release_id="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)"
+          gh api --paginate --slurp "repos/$GH_REPO/releases/$release_id/assets" |
+            jq -e --arg name "$name" --arg digest "sha256:$sha256" --argjson size "$size" '
+              any(.[][]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)
+            ' >/dev/null

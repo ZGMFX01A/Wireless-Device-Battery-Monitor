@@ -7,7 +7,12 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{helper, prepare};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::helper;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn helper() -> Result<(), String> {
     Err("Self-update helper is not yet implemented on this platform".into())
 }

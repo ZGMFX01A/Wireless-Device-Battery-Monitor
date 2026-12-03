@@ -466,6 +466,7 @@ pub(crate) fn fetch_installed_release_notes_async(
     });
 }
 
+#[cfg(windows)]
 pub(crate) fn record_failed(man: &Manifest) -> Result<(), String> {
     let dir = base()?.join(&man.version);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -691,6 +692,7 @@ impl Updates {
         }));
     }
     /// User can inspect/start the verified side-by-side candidate after exiting. Never run an arbitrary URL or overwrite an executable.
+    #[cfg(any(windows, test))]
     pub fn install_input(&self) -> Result<(PathBuf, Manifest), String> {
         if self.demo
             || KEY.is_none()

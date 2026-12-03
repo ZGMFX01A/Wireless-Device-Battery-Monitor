@@ -22,12 +22,25 @@ fn run() -> Result<(), String> {
         [mode] if mode == "public-key" => {
             println!("{}", hex::encode(signing.verifying_key().as_bytes()))
         }
-        [mode, version, exe, output] if mode == "sign" => {
+        [mode, version, artifact, output, target @ ..] if mode == "sign" && target.len() <= 1 => {
             let version = version_format::normalize(version)?;
-            let mut file = fs::File::open(exe).map_err(|e| e.to_string())?;
+            let target = target
+                .first()
+                .map_or("x86_64-pc-windows-msvc", String::as_str);
+            if target.is_empty()
+                || !target
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            {
+                return Err(
+                    "Target must contain only ASCII letters, digits, dots, underscores, or hyphens"
+                        .into(),
+                );
+            }
+            let mut file = fs::File::open(artifact).map_err(|e| e.to_string())?;
             let size = file.metadata().map_err(|e| e.to_string())?.len();
-            if size == 0 || size > 96 * 1024 * 1024 {
-                return Err("Release executable size is out of range".into());
+            if size == 0 || size > 128 * 1024 * 1024 {
+                return Err("Release artifact size is out of range".into());
             }
             let mut hash = Sha256::new();
             let mut buf = [0u8; 65536];
@@ -40,7 +53,7 @@ fn run() -> Result<(), String> {
             }
             let manifest = serde_json::to_string(&serde_json::json!({
                 "version": version, "size": size, "sha256": hex::encode(hash.finalize()),
-                "target": "x86_64-pc-windows-msvc", "notes": "详情请查看该版本的发布说明。", "notes_en": "See the release notes for details."
+                "target": target, "notes": "详情请查看该版本的发布说明。", "notes_en": "See the release notes for details."
             })).map_err(|e| e.to_string())?;
             let signature = hex::encode(signing.sign(manifest.as_bytes()).to_bytes());
             let envelope = serde_json::json!({"manifest":manifest,"signature":signature});
@@ -60,7 +73,11 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             output.sync_all().map_err(|e| e.to_string())?;
         }
-        _ => return Err("Usage: release_manifest public-key | sign VERSION EXE OUTPUT".into()),
+        _ => {
+            return Err(
+                "Usage: release_manifest public-key | sign VERSION ARTIFACT OUTPUT [TARGET]".into(),
+            );
+        }
     }
     Ok(())
 }

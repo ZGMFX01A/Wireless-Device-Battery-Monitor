@@ -330,7 +330,7 @@ mod tests {
         state.prefs.taskbar_hidden_devices.insert(selected.clone());
         let row = state.rows.iter().find(|r| r.device.id != selected).unwrap();
         let p = MenuBarPresentation::of(&state);
-        assert_eq!(p.menu_devices, [p.tooltip.clone()]);
+        assert_eq!(p.menu_devices, std::slice::from_ref(&p.tooltip));
         assert!(p.tooltip.starts_with(&state.row_name(row)));
         assert!(
             p.title
