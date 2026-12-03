@@ -7,8 +7,10 @@ use crate::model::Style;
 use crate::model::*;
 use battery_protocol::{Charge, EngineMode, Kind};
 use gpui::{MouseButton as Button, prelude::*, *};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io::{BufRead, Write};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::*,
@@ -204,6 +206,7 @@ fn unix_now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
+#[cfg(windows)]
 fn hwnd(w: &Window) -> HWND {
     match HasWindowHandle::window_handle(w).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as HWND,
@@ -217,7 +220,15 @@ fn send(c: &Command) {
     let _ = o.flush();
 }
 /// 将当前窗口样式同步为目标模式所需的边框与按钮标志位，禁止最大化并按需启用/关闭四边缩放。
-fn sync_window_style(h: HWND, resizable: bool) {
+#[cfg(windows)]
+fn sync_window_style(w: &Window, resizable: bool) {
+    sync_win32_window_style(hwnd(w), resizable);
+}
+#[cfg(not(windows))]
+fn sync_window_style(_w: &Window, _resizable: bool) {}
+
+#[cfg(windows)]
+fn sync_win32_window_style(h: HWND, resizable: bool) {
     if h.is_null() {
         return;
     }
@@ -279,8 +290,9 @@ fn reconcile_unconfirmed_settings_size(
     }
 }
 
+#[cfg(windows)]
 fn place(
-    w: &Window,
+    w: &mut Window,
     m: Mode,
     a: Option<[i32; 2]>,
     show: bool,
@@ -291,7 +303,7 @@ fn place(
         return None;
     }
     // 在读取非客户区边距差值前先同步 WS_THICKFRAME/WS_MAXIMIZEBOX，确保测量基于当前模式样式。
-    sync_window_style(h, m == Mode::Settings);
+    sync_win32_window_style(h, m == Mode::Settings);
     unsafe {
         let mut p = POINT::default();
         if let Some([x, y]) = a {
@@ -384,6 +396,45 @@ fn place(
     }
     None
 }
+#[cfg(not(windows))]
+fn place(
+    w: &mut Window,
+    m: Mode,
+    _a: Option<[i32; 2]>,
+    _show: bool,
+    settings_size: [u32; 2],
+) -> Option<[u32; 2]> {
+    let [bw, bh] = if m == Mode::Flyout {
+        FLYOUT_WINDOW_SIZE
+    } else {
+        clamp_settings_window_size(settings_size)
+    };
+    w.resize(size(px(bw as f32), px(bh as f32)));
+    Some([bw, bh])
+}
+
+#[cfg(windows)]
+fn hide_native_window(w: &mut Window) {
+    unsafe {
+        ShowWindow(hwnd(w), SW_HIDE);
+    }
+}
+#[cfg(not(windows))]
+fn hide_native_window(_w: &mut Window) {}
+
+#[cfg(windows)]
+fn dark_from_window(_w: &Window) -> bool {
+    apps_use_dark_theme()
+}
+#[cfg(not(windows))]
+fn dark_from_window(w: &Window) -> bool {
+    matches!(
+        w.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+#[cfg(windows)]
 pub(crate) fn apps_use_dark_theme() -> bool {
     use windows_sys::Win32::System::Registry::*;
     let mut v = 1u32;
@@ -410,11 +461,85 @@ pub fn locale(p: &Prefs) -> strings::Locale {
         Language::Zh => strings::Locale::Zh,
         Language::En => strings::Locale::En,
         Language::Ru => strings::Locale::Ru,
+        #[cfg(windows)]
         Language::Auto => strings::Locale::from_windows_language(unsafe {
             windows_sys::Win32::Globalization::GetUserDefaultUILanguage()
         }),
+        #[cfg(not(windows))]
+        Language::Auto => system_locale(),
     }
 }
+
+#[cfg(not(windows))]
+fn system_locale() -> strings::Locale {
+    #[cfg(target_os = "macos")]
+    if let Some(locale) = macos_preferred_locale() {
+        return locale;
+    }
+
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|tag| !tag.trim().is_empty())
+        .map_or(strings::Locale::En, |tag| {
+            strings::Locale::from_locale_tag(&tag)
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_preferred_locale() -> Option<strings::Locale> {
+    use std::ffi::{CStr, c_char, c_void};
+
+    const UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFLocaleCopyPreferredLanguages() -> *const c_void;
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CFStringGetLength(string: *const c_void) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+
+    struct PreferredLanguages(*const c_void);
+    impl Drop for PreferredLanguages {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+
+    unsafe {
+        let languages = CFLocaleCopyPreferredLanguages();
+        if languages.is_null() {
+            return None;
+        }
+        let languages = PreferredLanguages(languages);
+        if CFArrayGetCount(languages.0) == 0 {
+            return None;
+        }
+        // The array owns this string and keeps it alive through conversion.
+        let language = CFArrayGetValueAtIndex(languages.0, 0);
+        let length = CFStringGetLength(language);
+        let capacity = CFStringGetMaximumSizeForEncoding(length, UTF8) + 1;
+        if length == 0 || capacity <= 0 {
+            return None;
+        }
+        let mut buffer = vec![0; capacity as usize];
+        if CFStringGetCString(language, buffer.as_mut_ptr(), capacity, UTF8) == 0 {
+            return None;
+        }
+        let tag = CStr::from_ptr(buffer.as_ptr()).to_str().ok()?;
+        Some(strings::Locale::from_locale_tag(tag))
+    }
+}
+
 // Release metadata currently provides Chinese and English notes only.
 pub fn english(p: &Prefs) -> bool {
     locale(p) != strings::Locale::Zh
@@ -530,9 +655,7 @@ impl Panel {
         if self.visible {
             self.visible = false;
             self.has_focus = false;
-            unsafe {
-                ShowWindow(hwnd(w), SW_HIDE);
-            }
+            hide_native_window(w);
             send(&Command::Hidden(self.generation));
         }
     }
@@ -677,6 +800,13 @@ mod material;
 mod panels;
 #[path = "ui/skin.rs"]
 pub(crate) mod skin;
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "The Windows language ID converter is also used by tests"
+    )
+)]
 #[path = "ui/strings.rs"]
 pub(crate) mod strings;
 enum Toast {
@@ -803,16 +933,22 @@ pub fn run(managed: bool, initial: Mode) {
                 },
                 |w, cx| {
                     cx.new(|cx| {
-                        let dark_auto = apps_use_dark_theme();
-                        sync_window_style(hwnd(w), initial == Mode::Settings);
-                        material::apply(hwnd(w), dark_auto);
+                        let dark_auto = dark_from_window(w);
+                        sync_window_style(w, initial == Mode::Settings);
+                        material::apply(w, dark_auto);
                         w.set_window_title(&format!(
                             "{} · GPUI",
                             strings::label(locale(&Prefs::default()), "app.header_title")
                         ));
                         let sub = cx.observe_window_activation(w, |s: &mut Panel, w, cx| {
                             if w.is_window_active() {
-                                s.has_focus = true
+                                s.has_focus = true;
+                                let before = s.skin().dark;
+                                s.dark_auto = dark_from_window(w);
+                                if s.skin().dark != before {
+                                    material::apply(w, s.skin().dark);
+                                    cx.notify();
+                                }
                             } else if s.managed && s.has_focus && s.mode == Mode::Flyout {
                                 s.hide(w, cx)
                             }
@@ -886,7 +1022,7 @@ pub fn run(managed: bool, initial: Mode) {
                                         let before = s.skin().dark;
                                         s.accept(*st, cx);
                                         if s.skin().dark != before {
-                                            material::apply(hwnd(w), s.skin().dark);
+                                            material::apply(w, s.skin().dark);
                                         }
                                         s.reconcile(cx);
                                         if !repaint {
@@ -927,12 +1063,12 @@ pub fn run(managed: bool, initial: Mode) {
                                         }
                                         s.popup = false;
                                         w.focus(&s.focus);
-                                        s.dark_auto = apps_use_dark_theme();
+                                        s.dark_auto = dark_from_window(w);
                                         s.visible = true;
                                         s.has_focus = false;
                                         let target = s.effective_settings_window_size();
                                         let _ = place(w, m, a, true, target);
-                                        material::apply(hwnd(w), s.skin().dark);
+                                        material::apply(w, s.skin().dark);
                                         w.activate_window();
                                         // Windows may apply GPUI's initial hidden-window placement during the first ShowWindow.
                                         // Correct the actual client bounds after that transition, without stealing focus.

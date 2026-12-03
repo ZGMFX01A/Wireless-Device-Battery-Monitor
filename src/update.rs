@@ -144,6 +144,7 @@ fn verify_bytes(
     }
     Ok(())
 }
+#[cfg(windows)]
 fn base() -> Result<PathBuf, String> {
     std::env::var_os("LOCALAPPDATA")
         .map(|p| {
@@ -152,6 +153,26 @@ fn base() -> Result<PathBuf, String> {
                 .join("updates")
         })
         .ok_or("LOCALAPPDATA unavailable".into())
+}
+#[cfg(target_os = "macos")]
+fn base() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|p| !p.is_empty())
+        .ok_or("HOME unavailable")?;
+    Ok(PathBuf::from(home).join("Library/Caches/WirelessDeviceBatteryMonitor/updates"))
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn base() -> Result<PathBuf, String> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|p| !p.is_empty())
+                .map(|p| PathBuf::from(p).join(".cache"))
+        })
+        .ok_or("HOME unavailable")?;
+    Ok(cache.join("WirelessDeviceBatteryMonitor/updates"))
 }
 pub(crate) fn verified(p: &Path, m: &Manifest) -> Result<(), String> {
     verify_bytes(
@@ -693,15 +714,21 @@ impl Updates {
             .clone()
             .ok_or("no verified update")?;
         verified(&p, &m)?;
-        std::process::Command::new(
+        #[cfg(windows)]
+        let mut command = std::process::Command::new(
             std::env::var_os("SYSTEMROOT")
                 .map(PathBuf::from)
                 .ok_or("SYSTEMROOT missing")?
                 .join("explorer.exe"),
-        )
-        .arg(p.parent().ok_or("invalid update folder")?)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        );
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .arg(p.parent().ok_or("invalid update folder")?)
+            .spawn()
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }

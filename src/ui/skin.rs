@@ -3,6 +3,11 @@
 // See LICENSE in the repository root for the full terms.
 
 use gpui::{prelude::*, *};
+pub const UI_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Segoe UI"
+};
 pub const GREEN: u32 = 0x10b981;
 pub const CYAN: u32 = 0x06b6d4;
 pub const RED: u32 = 0xef4444;
@@ -191,7 +196,7 @@ impl BatteryTone {
 /// Use a system font, with tabular figures only for changing numeric values.
 pub fn numeric_font() -> Font {
     static FEATURES: std::sync::OnceLock<FontFeatures> = std::sync::OnceLock::new();
-    let mut f = font("Segoe UI");
+    let mut f = font(UI_FONT_FAMILY);
     f.features = FEATURES
         .get_or_init(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
         .clone();

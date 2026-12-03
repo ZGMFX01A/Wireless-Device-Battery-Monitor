@@ -1158,7 +1158,7 @@ impl Render for Panel {
             self.last_locale = Some(lang);
         }
         if self.last_material != Some(k.dark) {
-            super::material::apply(super::hwnd(w), k.dark);
+            super::material::apply(w, k.dark);
             self.last_material = Some(k.dark);
         }
         let body = if self.settings_open {
@@ -1182,7 +1182,7 @@ impl Render for Panel {
         let mut root = col()
             .relative()
             .size_full()
-            .font_family("Segoe UI")
+            .font_family(UI_FONT_FAMILY)
             .text_color(k.text())
             .text_size(px(13.))
             // Fill the native rounded window. A second rounded, outlined root exposes

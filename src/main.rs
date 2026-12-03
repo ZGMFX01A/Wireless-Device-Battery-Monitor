@@ -6,13 +6,16 @@
 mod device_display;
 mod entry;
 mod host;
+#[cfg(windows)]
 mod icon;
 mod keyboard;
 mod model;
 mod service;
 mod startup;
 mod swap;
+#[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
 mod tooltip;
 mod update;
 #[cfg(test)]

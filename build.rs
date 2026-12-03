@@ -1,5 +1,7 @@
 use std::env;
+#[cfg(target_os = "windows")]
 use std::fs;
+#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
 mod version_format;
 
@@ -20,6 +22,7 @@ fn main() {
     }
     println!("cargo:rustc-env=APP_VERSION={version}");
 
+    #[cfg(target_os = "windows")]
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
         let icon_path = Path::new(&manifest_dir).join("assets").join("app.ico");

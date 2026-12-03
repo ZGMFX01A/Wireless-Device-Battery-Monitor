@@ -2823,6 +2823,8 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([NAME, "--exact"])
                 .env("APPDATA", dir.path())
+                .env("HOME", dir.path())
+                .env_remove("XDG_CONFIG_HOME")
                 .env(PROFILE, dir.path())
                 .output()
                 .unwrap();
@@ -2833,7 +2835,8 @@ mod tests {
             );
             return;
         }
-        assert_eq!(std::env::var_os(PROFILE), std::env::var_os("APPDATA"));
+        let profile_env = if cfg!(windows) { "APPDATA" } else { "HOME" };
+        assert_eq!(std::env::var_os(PROFILE), std::env::var_os(profile_env));
         let mut service = Service::start(Prefs::default(), true, || {});
         service.demo = false;
         let state = service.state.clone();
@@ -3008,7 +3011,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the original 0C45:FEFA receiver; uses a subprocess with isolated APPDATA"]
+    #[ignore = "requires the original 0C45:FEFA receiver; uses a subprocess with an isolated profile"]
     fn live_old_binding_recovers_without_touching_the_user_profile() {
         const TEST_NAME: &str =
             "service::tests::live_old_binding_recovers_without_touching_the_user_profile";
@@ -3017,6 +3020,8 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([TEST_NAME, "--exact", "--ignored", "--nocapture"])
                 .env("APPDATA", dir.path())
+                .env("HOME", dir.path())
+                .env_remove("XDG_CONFIG_HOME")
                 .env("WDBM_LIVE_PROFILE", dir.path())
                 .status()
                 .unwrap();
@@ -3024,7 +3029,8 @@ mod tests {
             return;
         }
         let profile = std::path::PathBuf::from(std::env::var_os("WDBM_LIVE_PROFILE").unwrap());
-        assert_eq!(std::env::var_os("APPDATA").unwrap(), profile.as_os_str());
+        let profile_env = if cfg!(windows) { "APPDATA" } else { "HOME" };
+        assert_eq!(std::env::var_os(profile_env).unwrap(), profile.as_os_str());
         const OLD: &str = "hid:0c45:fefa:Keyboard:container:799872a0d2b611f1b1e1806e6f6e6963";
         let mut prefs = Prefs {
             keyboard: Some(OLD.into()),
@@ -4146,6 +4152,7 @@ mod publication_tests {
         assert!(remember_slot_identities(&mut state.prefs, &slots, &[], &[]));
         publish_rows(&mut state, &slots, false);
         assert_eq!(state.row_name(&state.rows[0]), "Lotus");
+        #[cfg(windows)]
         assert_eq!(
             crate::taskbar::Content::of(&state, false).items.len(),
             1,
@@ -4154,6 +4161,7 @@ mod publication_tests {
         // 有线端曾取消勾选隐藏时，合并后继承隐藏；恢复勾选后再合并不会重新隐藏。
         state.prefs.taskbar_hidden_devices.insert(wired.into());
         assert!(remember_slot_identities(&mut state.prefs, &slots, &[], &[]));
+        #[cfg(windows)]
         assert_eq!(crate::taskbar::Content::of(&state, false).items.len(), 0);
         state.prefs.taskbar_hidden_devices.remove(receiver);
         assert!(!remember_slot_identities(
@@ -4162,6 +4170,7 @@ mod publication_tests {
             &[],
             &[]
         ));
+        #[cfg(windows)]
         assert_eq!(crate::taskbar::Content::of(&state, false).items.len(), 1);
     }
 
@@ -4323,16 +4332,20 @@ mod publication_tests {
         publish_rows(&mut state, &slots, false);
         assert_eq!(state.row_name(&state.rows[0]), "My Kiro");
         assert_eq!(state.selected().unwrap().battery.unwrap().raw, 94);
-        let taskbar = crate::taskbar::Content::of(&state, false);
-        assert_eq!(taskbar.items.len(), 1);
-        assert_eq!(taskbar.items[0].percent, Some(94));
-        assert_eq!(taskbar.items[0].name, "My Kiro");
+        #[cfg(windows)]
+        {
+            let taskbar = crate::taskbar::Content::of(&state, false);
+            assert_eq!(taskbar.items.len(), 1);
+            assert_eq!(taskbar.items[0].percent, Some(94));
+            assert_eq!(taskbar.items[0].name, "My Kiro");
+        }
         let before = state.clone();
         publish_rows(&mut state, &HashMap::new(), true);
         assert_eq!(
             state.rows, before.rows,
             "Bluetooth publication must not undo the HID merge"
         );
+        #[cfg(windows)]
         assert_eq!(
             crate::tooltip::Content::of(&state),
             crate::tooltip::Content::of(&before)

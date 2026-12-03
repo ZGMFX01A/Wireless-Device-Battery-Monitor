@@ -548,6 +548,7 @@ impl Prefs {
             }
         }
     }
+    #[cfg(windows)]
     pub fn path() -> Result<PathBuf, String> {
         std::env::var_os("APPDATA")
             .map(|p| {
@@ -556,6 +557,27 @@ impl Prefs {
                     .join("preferences-v2.json")
             })
             .ok_or("APPDATA unavailable".into())
+    }
+    #[cfg(target_os = "macos")]
+    pub fn path() -> Result<PathBuf, String> {
+        let home = std::env::var_os("HOME")
+            .filter(|p| !p.is_empty())
+            .ok_or("HOME unavailable")?;
+        Ok(PathBuf::from(home)
+            .join("Library/Application Support/WirelessDeviceBatteryMonitor/prefs.json"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub fn path() -> Result<PathBuf, String> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|p| !p.is_empty())
+                    .map(|p| PathBuf::from(p).join(".config"))
+            })
+            .ok_or("HOME unavailable")?;
+        Ok(config.join("WirelessDeviceBatteryMonitor/prefs.json"))
     }
     /// Keep the existing display preferences when two connection entries become one card.
     pub fn merge_endpoint_settings(&mut self, primary: &str, other: &str) -> bool {
@@ -1443,6 +1465,16 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prefs_path_uses_macos_application_support() {
+        assert!(
+            Prefs::path()
+                .unwrap()
+                .ends_with("Library/Application Support/WirelessDeviceBatteryMonitor/prefs.json")
+        );
+    }
 
     fn probed_binding(kind: Kind) -> (Prefs, Descriptor, battery_protocol::ProbedRoute) {
         use battery_protocol::{

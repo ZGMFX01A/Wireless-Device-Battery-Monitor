@@ -14,6 +14,16 @@ pub enum Locale {
 }
 
 impl Locale {
+    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
+    pub fn from_locale_tag(tag: &str) -> Self {
+        let tag = tag.trim().to_ascii_lowercase();
+        match tag.split(['-', '_']).next() {
+            Some("zh") => Self::Zh,
+            Some("ru") => Self::Ru,
+            _ => Self::En,
+        }
+    }
+
     pub fn from_windows_language(id: u16) -> Self {
         match id & 0x3ff {
             4 => Self::Zh,
@@ -855,6 +865,20 @@ mod tests {
     }
     use super::*;
     use crate::model::Manual;
+
+    #[test]
+    fn locale_tags_use_the_primary_language() {
+        for (tag, expected) in [
+            ("zh-Hans-CN", Locale::Zh),
+            ("zh_CN.UTF-8", Locale::Zh),
+            ("ru-RU", Locale::Ru),
+            ("  ZH  ", Locale::Zh),
+            ("en-US", Locale::En),
+            ("", Locale::En),
+        ] {
+            assert_eq!(Locale::from_locale_tag(tag), expected);
+        }
+    }
 
     #[test]
     fn system_language_uses_primary_language_including_russian_regions() {
