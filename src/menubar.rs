@@ -205,7 +205,13 @@ impl MenuBarPresentation {
                 icon: state
                     .prefs
                     .device_icon(&row.device)
-                    .unwrap_or(DeviceIcon::Mouse),
+                    .unwrap_or(match row.device.kind {
+                        Kind::Mouse => DeviceIcon::Mouse,
+                        Kind::Keyboard => DeviceIcon::Keyboard,
+                        Kind::Audio => DeviceIcon::Headset,
+                        Kind::Gamepad => DeviceIcon::Gamepad,
+                        Kind::Bluetooth => DeviceIcon::Bluetooth,
+                    }),
                 icon_color: state.prefs.device_icon_color(&row.device),
                 percent: battery.percentage(),
                 charging: battery.charge == Charge::Charging,
@@ -1641,5 +1647,39 @@ mod tests {
             empty_img.size().height,
             2.0 * TOOLTIP_INSET_Y + TOOLTIP_ROW_HEIGHT
         );
+    }
+
+    #[test]
+    fn apple_mobile_device_falls_back_to_bluetooth_icon_not_mouse() {
+        use battery_protocol::{
+            BatteryCapability, Charge, ConnectionKind, Descriptor, DeviceIdentity, ModelSource,
+            Reading, Source,
+        };
+        let mut state = State::default();
+        let device = Descriptor {
+            id: "apple-mobile:test-udid".into(),
+            name: "My iPhone".into(),
+            kind: Kind::Bluetooth,
+            legacy_ids: vec![],
+            generic_name: None,
+            identity: Some(DeviceIdentity {
+                connection: ConnectionKind::Usb,
+                battery: BatteryCapability::Present,
+                model_key: Some("iPhone17,1".into()),
+                model_source: Some(ModelSource::ProtocolIdentity),
+                ..Default::default()
+            }),
+        };
+        state.prefs.bluetooth.insert(device.id.clone());
+        state.rows.push(crate::model::Row {
+            device,
+            battery: Reading::new(82, Charge::Discharging, Source::AppleMobile),
+            error: None,
+            sampled: 1,
+            held: false,
+        });
+        let presentation = MenuBarPresentation::of(&state);
+        assert_eq!(presentation.pinned_online.len(), 1);
+        assert_eq!(presentation.pinned_online[0].icon, DeviceIcon::Bluetooth);
     }
 }

@@ -4,7 +4,8 @@
 
 //! Lockdown and Companion Proxy via a user-selected pymobiledevice3 environment.
 use battery_protocol::{
-    Charge, ConnectionKind, Descriptor, DeviceIdentity, Kind, ModelSource, Reading, Result, Source,
+    BatteryCapability, Charge, ConnectionKind, Descriptor, DeviceIdentity, Kind, ModelSource,
+    Reading, Result, Source,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -119,15 +120,15 @@ fn run<T: DeserializeOwned>(python: &Path, args: &[&str]) -> Result<T> {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
             result => {
-                child
-                    .kill()
-                    .map_err(|e| format!("Stopping Apple mobile bridge: {e}"))?;
-                child
-                    .wait()
-                    .map_err(|e| format!("Reaping Apple mobile bridge: {e}"))?;
+                let kill_err = child.kill().err();
+                let wait_err = child.wait().err();
                 return Err(match result {
                     Err(error) => error.to_string(),
-                    _ => "Apple mobile bridge timed out".into(),
+                    _ => match (kill_err, wait_err) {
+                        (Some(error), Some(_)) => format!("Stopping Apple mobile bridge: {error}"),
+                        (_, Some(error)) => format!("Reaping Apple mobile bridge: {error}"),
+                        _ => "Apple mobile bridge timed out".into(),
+                    },
                 });
             }
         }
@@ -175,6 +176,7 @@ pub(crate) fn discover() -> Result<Vec<Target>> {
                         Transport::Usb => ConnectionKind::Usb,
                         Transport::Network => ConnectionKind::Unknown,
                     },
+                    battery: BatteryCapability::Present,
                     model_key: Some(endpoint.product.clone()),
                     model_source: Some(ModelSource::ProtocolIdentity),
                     ..Default::default()

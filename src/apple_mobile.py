@@ -27,7 +27,7 @@ async def identify(device, errors):
         if not phone.paired:
             errors.append("This computer has not been trusted by the device")
             return []
-        product = await phone.get_value(key="ProductType")
+        product = await phone.get_value(key="ProductType") or ""
         kind = await phone.get_value(key="DeviceClass")
         if kind not in ("iPhone", "iPad"):
             return []
@@ -35,11 +35,12 @@ async def identify(device, errors):
             "parent": device.serial,
             "transport": device.connection_type,
         }
+        name = await phone.get_value(key="DeviceName") or product or kind
         found = [
             {
                 **parent,
                 "id": device.serial,
-                "name": await phone.get_value(key="DeviceName"),
+                "name": name,
                 "product": product,
             }
         ]
@@ -54,11 +55,20 @@ async def identify(device, errors):
             return found
         for udid in watch_ids:
             try:
-                product = await watch_value(proxy, udid, "ProductType")
+                product = await watch_value(proxy, udid, "ProductType") or ""
                 found.append({**parent, "id": udid, "name": "Apple Watch", "product": product})
             except (PyMobileDevice3Exception, OSError, KeyError) as error:
                 errors.append(type(error).__name__)
         return found
+
+
+async def discover_one(device, errors):
+    try:
+        return await asyncio.wait_for(identify(device, errors), timeout=4.0)
+    except (PyMobileDevice3Exception, OSError, ValueError, asyncio.TimeoutError) as error:
+        # SDK exception text may contain the UDID; print only its type.
+        errors.append(type(error).__name__)
+        return []
 
 
 async def discover():
@@ -66,14 +76,9 @@ async def discover():
     # One stable endpoint when a trusted device is connected both ways.
     for device in sorted(await list_devices(), key=lambda device: not device.is_usb):
         devices.setdefault(device.serial, device)
-    found = []
     errors = []
-    for device in devices.values():
-        try:
-            found.extend(await identify(device, errors))
-        except (PyMobileDevice3Exception, OSError, ValueError) as error:
-            # SDK exception text may contain the UDID; print only its type.
-            errors.append(type(error).__name__)
+    groups = await asyncio.gather(*(discover_one(device, errors) for device in devices.values()))
+    found = [endpoint for group in groups for endpoint in group]
     return {"endpoints": found, "errors": errors}
 
 
@@ -88,10 +93,12 @@ async def read(parent, child, transport):
                 "charging": battery.get("BatteryIsCharging"),
             }
         proxy = CompanionProxyService(phone)
-        return {
-            "percent": await watch_value(proxy, child, "BatteryCurrentCapacity"),
-            "charging": await watch_value(proxy, child, "BatteryIsCharging"),
-        }
+        percent = await watch_value(proxy, child, "BatteryCurrentCapacity")
+        try:
+            charging = await watch_value(proxy, child, "BatteryIsCharging")
+        except (PyMobileDevice3Exception, OSError, KeyError):
+            charging = None
+        return {"percent": percent, "charging": charging}
 
 
 if sys.argv[1:] == ["discover"]:
