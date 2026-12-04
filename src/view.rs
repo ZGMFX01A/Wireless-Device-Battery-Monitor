@@ -434,7 +434,7 @@ const MACOS_FLYOUT_EMPTY_BODY_HEIGHT: u32 = 200;
 const MACOS_FLYOUT_CARD_HEIGHT: u32 = 118;
 /// macOS 菜单栏浮窗单条权限提示横幅（含间距）的估算高度（逻辑像素）。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-const MACOS_FLYOUT_BANNER_HEIGHT: u32 = 104;
+const MACOS_FLYOUT_BANNER_HEIGHT: u32 = 140;
 
 /// 根据当前设备数、权限横幅与弹窗/内联设置状态计算 macOS 菜单栏浮窗的紧凑逻辑尺寸。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -1661,7 +1661,7 @@ mod audit_child_mail {
         );
         assert_eq!(
             macos_flyout_size(1, false, false, 1),
-            [MACOS_FLYOUT_WIDTH, 344]
+            [MACOS_FLYOUT_WIDTH, 380]
         );
         assert_eq!(
             macos_flyout_size(2, false, false, 0),

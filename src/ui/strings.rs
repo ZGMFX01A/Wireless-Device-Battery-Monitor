@@ -240,9 +240,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Требуется доступ к «Мониторингу ввода»",
         ),
         "permission.input_monitoring.body" => (
-            "macOS 阻止了部分 HID 接收器的电量读取。请在系统设置中授权后重新扫描。",
-            "macOS is blocking battery reads on some HID receivers. Grant access in System Settings, then rescan.",
-            "macOS блокирует чтение заряда некоторых HID-приёмников. Разрешите доступ в системных настройках и повторите сканирование.",
+            "macOS 阻止了部分 HID 接收器的电量读取。请在「输入监控」中授权；更新后若列表中已有旧条目，请先选中点「-」删除，再点「+」重新添加本应用，随后重启应用并重新扫描。",
+            "macOS is blocking battery reads on some HID receivers. Grant access in Input Monitoring. After an update, if an older entry already exists, select it, click “-” to remove it, then click “+” to add this app again and reopen it.",
+            "macOS блокирует чтение заряда некоторых HID-приёмников. Разрешите доступ в «Мониторинге ввода». Если после обновления запись приложения уже есть в списке, выберите её, нажмите «-» для удаления, затем «+» для повторного добавления и перезапустите приложение.",
         ),
         "permission.input_monitoring.action" => {
             ("打开系统设置", "Open System Settings", "Открыть настройки")
@@ -1147,6 +1147,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn macos_input_monitoring_banner_explains_remove_and_readd_after_update() {
+        for locale in [Locale::Zh, Locale::En, Locale::Ru] {
+            let body = label(locale, "permission.input_monitoring.body");
+            assert!(
+                body.contains('-') && body.contains('+'),
+                "missing remove/re-add guidance in {locale:?}: {body}"
+            );
         }
     }
 }
