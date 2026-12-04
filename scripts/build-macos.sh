@@ -99,7 +99,7 @@ plist="$staged_app/Contents/Info.plist"
 cp macos/Info.plist "$plist"
 /usr/bin/plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 /usr/bin/plutil -replace CFBundleVersion -string "$version" "$plist"
-/usr/bin/sips -s format icns assets/logo.png --out "$resources/AppIcon.icns" >/dev/null
+cp assets/AppIcon.icns "$resources/AppIcon.icns"
 cp LICENSE "$resources/LICENSE"
 
 identity="${WDBM_CODESIGN_IDENTITY:--}"
