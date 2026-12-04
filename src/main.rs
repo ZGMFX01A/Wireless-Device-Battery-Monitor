@@ -3,6 +3,8 @@
 // See LICENSE in the repository root for the full terms.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(any(windows, target_os = "macos"))]
+mod apple_mobile;
 mod device_display;
 mod entry;
 mod host;

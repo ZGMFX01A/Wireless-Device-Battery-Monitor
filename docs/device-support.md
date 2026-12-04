@@ -110,6 +110,26 @@ Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
 - **共享接收器与多设备**：同一接收器可能连接多个外设。必须确认电量属于哪个设备，不能仅凭接收器存在或同名条目认定型号与电量归属。
 - **协议资料与实机验证不足**：本命令提供身份与接口线索，不能直接给出完整 HID 报告描述符、报告长度、报告 ID 或电量命令。适配仍可能需要分析官方驱动/网页驱动的协议，并请设备持有人验证读数、充电、休眠唤醒和切换模式的表现；提供信息不代表已完成适配。
 
+## Apple 外设的连接与采集
+
+- **Magic Mouse / Keyboard / Trackpad**：配对或使用 USB 数据线，再重新扫描。Windows 读取已登记 HID 电量报告，macOS 读取 IOKit 的电量属性或标准 HID 电量。普通、兼容模式使用相同的已登记路径。Windows 旧键盘若只暴露不可查询的 Input 报告，程序不会改动系统 SDP 缓存强行读取。
+- **AirPods / Beats**：先配对、连接，再在程序蓝牙列表中选中。Windows 公开广播按 10% 分档，只有地址与型号都能对应当前配对设备时才使用。macOS 读取系统报告里已连接耳机的百分比；系统报告没有提供充电状态时显示未知。
+- **iPhone / iPad / Apple Watch**：Windows 和 macOS 均使用安装了 [pymobiledevice3](https://pypi.org/project/pymobiledevice3/) 的独立 Python 3.11+ 环境。手机须已信任电脑，Windows 还需 Apple Mobile Device 服务。网络方式要求系统已能通过 Wi‑Fi 枚举设备。Apple Watch 通过已信任 iPhone 的 Companion Proxy 读取。
+
+先退出正在运行的托盘程序。将 `WDBM_APPLE_PYTHON` 设为该环境 Python 可执行文件的绝对路径，再从同一终端启动程序并重新扫描。手机、平板和手表使用蓝牙设备列表的既有绑定入口。
+
+```powershell
+$env:WDBM_APPLE_PYTHON = 'C:\venvs\apple-battery\Scripts\python.exe'
+.\WirelessDeviceBatteryMonitor.exe
+```
+
+macOS 从终端启动已安装的应用（把 Python 路径替换为你自己的虚拟环境）：
+
+```sh
+WDBM_APPLE_PYTHON="$HOME/.venvs/apple-battery/bin/python" \
+  /Applications/WirelessDeviceBatteryMonitor.app/Contents/MacOS/WirelessDeviceBatteryMonitor
+```
+
 ## English
 
 > [!CAUTION]

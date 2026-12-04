@@ -208,6 +208,10 @@ struct Slot {
     rebaseline: bool,
 }
 fn retains_last_peripheral_sample(source: Source) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    if matches!(source, Source::AppleMobile | Source::AppleAudio) {
+        return true;
+    }
     matches!(
         source,
         Source::Atk(_)
@@ -352,6 +356,8 @@ impl Slot {
 enum Target {
     H(Box<hid::Target>, Option<Box<hid::Session>>),
     B(Box<bluetooth::BtTarget>),
+    #[cfg(any(windows, target_os = "macos"))]
+    AppleMobile(Box<crate::apple_mobile::Target>),
     X(Box<battery_protocol::xinput::XInputTarget>),
 }
 struct TargetSample {
@@ -462,6 +468,8 @@ impl Target {
         match self {
             Self::H(t, _) => t.probed_route(),
             Self::B(_) | Self::X(_) => None,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::AppleMobile(_) => None,
         }
     }
 
@@ -469,6 +477,8 @@ impl Target {
         match self {
             Self::H(t, _) => &t.info,
             Self::B(t) => &t.info,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::AppleMobile(t) => &t.info,
             Self::X(t) => &t.info,
         }
     }
@@ -476,12 +486,16 @@ impl Target {
         match self {
             Self::H(target, _) => target.minimum_poll_interval().as_millis() as u64,
             Self::B(_) | Self::X(_) => 0,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::AppleMobile(_) => 0,
         }
     }
     fn same_endpoint(&self, prior: &Self) -> bool {
         match (self, prior) {
             (Self::H(t, _), Self::H(old, _)) => t.same_endpoint(old),
             (Self::B(t), Self::B(old)) => t.same_endpoint(old),
+            #[cfg(any(windows, target_os = "macos"))]
+            (Self::AppleMobile(t), Self::AppleMobile(old)) => t.same_endpoint(old),
             (Self::X(t), Self::X(old)) => t.same_endpoint(old),
             _ => false,
         }
@@ -502,6 +516,8 @@ impl Target {
         match (self, prior) {
             (Self::H(t, _), Self::H(old, _)) => t.association_changed_from(old),
             (Self::B(t), Self::B(old)) => !t.same_endpoint(old),
+            #[cfg(any(windows, target_os = "macos"))]
+            (Self::AppleMobile(t), Self::AppleMobile(old)) => !t.same_endpoint(old),
             (Self::X(t), Self::X(old)) => !t.same_endpoint(old),
             _ => true,
         }
@@ -530,6 +546,8 @@ impl Target {
                 reading
             })(),
             Self::B(t) => t.read(),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::AppleMobile(t) => t.read(),
             Self::X(t) => t.read(),
         };
         TargetSample {
@@ -968,6 +986,8 @@ fn run(
         .map(|control| CompatibleScan::new(scope, control));
     let mut discovery_at = interval_ms;
     let mut unpaired = Vec::<Descriptor>::new();
+    #[cfg(windows)]
+    let mut apple_audio = bluetooth::apple_audio::Monitor::default();
     loop {
         let mut flags = signal.take(delay);
         let hotplug = {
@@ -991,6 +1011,10 @@ fn run(
             break;
         }
         if flags & SUSPEND != 0 {
+            #[cfg(windows)]
+            {
+                apple_audio = Default::default();
+            }
             suspended = true;
             if let Some(p) = compatible.as_mut() {
                 p.advance(&sig);
@@ -1257,6 +1281,39 @@ fn run(
                     eprintln!("Bluetooth discovery incomplete: {error}");
                     manual_err.get_or_insert(Notice::BluetoothScanFailed);
                 }
+                #[cfg(any(windows, target_os = "macos"))]
+                let targets = if continuation {
+                    targets
+                } else {
+                    match crate::apple_mobile::discover() {
+                        Ok(mobile) => {
+                            let mobile = mobile
+                                .into_iter()
+                                .map(|t| Target::AppleMobile(Box::new(t)))
+                                .collect();
+                            let (targets, bluetooth_error) =
+                                merge_bluetooth_discovery(targets, Ok(mobile));
+                            if let Some(error) = bluetooth_error {
+                                recover_only = true;
+                                eprintln!("Bluetooth discovery incomplete: {error}");
+                                manual_err.get_or_insert(Notice::BluetoothScanFailed);
+                            }
+                            targets
+                        }
+                        Err(error) => {
+                            eprintln!("Apple mobile discovery: {error}");
+                            manual_err.get_or_insert(Notice::BluetoothScanFailed);
+                            // Preserve only the provider whose inventory failed.
+                            targets.map(|mut targets| {
+                                targets.extend(devices.iter().filter_map(|t| match t {
+                                    Target::AppleMobile(t) => Some(Target::AppleMobile(t.clone())),
+                                    _ => None,
+                                }));
+                                targets
+                            })
+                        }
+                    }
+                };
                 targets
             } else {
                 let found = if let Some(p) = compatible.as_mut() {
@@ -1338,11 +1395,15 @@ fn run(
                         }
                     }
                     if bt {
-                        let has_xbox = devices
-                            .iter()
+                        let mut paired_bluetooth = devices.iter().filter(|target| match target {
+                            #[cfg(any(windows, target_os = "macos"))]
+                            Target::AppleMobile(_) => false,
+                            _ => true,
+                        });
+                        let has_xbox = paired_bluetooth
+                            .clone()
                             .any(|t| bluetooth::is_xbox_controller_name(&t.data().name));
-                        let has_gamesir = devices
-                            .iter()
+                        let has_gamesir = paired_bluetooth
                             .any(|t| bluetooth::is_gamesir_cyclone_name(&t.data().name));
                         sig.bt_xbox_gamepad_active
                             .store(has_xbox, std::sync::atomic::Ordering::Relaxed);
@@ -1593,6 +1654,16 @@ fn run(
             }
         }
         let due_at = clock();
+        #[cfg(windows)]
+        if bt
+            && _apartment.is_some()
+            && let Err(error) = apple_audio.sync(devices.iter().filter_map(|device| match device {
+                Target::B(target) if prefs.bound(&target.info) => Some(target.as_ref()),
+                _ => None,
+            }))
+        {
+            eprintln!("Apple audio BLE scan: {error}");
+        }
         let batch = (bt && _apartment.is_some()).then(|| {
             bluetooth::ReadBatch::prepare(devices.iter().filter_map(|d| match d {
                 Target::B(t)
@@ -1631,10 +1702,16 @@ fn run(
                 break;
             }
             let sample = match (&mut *t, batch.as_ref()) {
-                (Target::B(dev), Some(batch)) => TargetSample {
-                    reading: dev.read_in(batch),
-                    association_changed: false,
-                },
+                (Target::B(dev), Some(batch)) => {
+                    #[cfg(windows)]
+                    let reading = dev.read_in_with_apple_audio(batch, Some(&apple_audio));
+                    #[cfg(not(windows))]
+                    let reading = dev.read_in(batch);
+                    TargetSample {
+                        reading,
+                        association_changed: false,
+                    }
+                }
                 _ => t.read(clock(), force),
             };
             if sample.reading.is_ok()
