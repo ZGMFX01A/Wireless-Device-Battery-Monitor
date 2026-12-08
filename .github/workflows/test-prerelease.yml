@@ -1,0 +1,374 @@
+# SPDX-FileCopyrightText: 2026 ZGMFX01A
+# SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor
+# See LICENSE in the repository root for the full terms.
+
+name: Test Pre-release (Windows & macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Pre-release tag (must not match stable vMAJOR.MINOR.PATCH, e.g. issue61-64-test-20261208)'
+        required: true
+        type: string
+      app_version:
+        description: 'Embedded base stable version so future releases newer than this remain auto-updatable (e.g. 3.5.0)'
+        required: true
+        default: '3.5.0'
+        type: string
+      title:
+        description: 'Optional GitHub Pre-release title'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-prerelease-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build updatable Windows x64 test EXE
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
+      version: ${{ steps.identity.outputs.version }}
+      title: ${{ steps.identity.outputs.title }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Validate test pre-release parameters
+        id: identity
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_VERSION: ${{ inputs.app_version }}
+          INPUT_TITLE: ${{ inputs.title }}
+          PRIVATE_CORE_ACCESS_TOKEN: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($null -ne $env:INPUT_TAG) { $env:INPUT_TAG.Trim() } else { '' }
+          $version = if ($null -ne $env:INPUT_VERSION) { $env:INPUT_VERSION.Trim().TrimStart('v') } else { '' }
+          $title = if ($null -ne $env:INPUT_TITLE) { $env:INPUT_TITLE.Trim() } else { '' }
+          if ($tag -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "Invalid pre-release tag: $tag" }
+          if ($tag -cmatch '^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$') {
+            throw 'Stable vMAJOR.MINOR.PATCH tags must use Build and Release workflow'
+          }
+          if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$') {
+            throw "Invalid app_version (expected X.Y.Z): $version"
+          }
+          foreach ($part in $version.Split('.')) { if ([uint32]$part -gt 65535) { throw 'Version field overflow' } }
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_CORE_ACCESS_TOKEN)) { throw 'PRIVATE_CORE_ACCESS_TOKEN is required' }
+          if ($env:GPUI_UPDATE_SIGNING_KEY -notmatch '^[0-9a-fA-F]{64}$') { throw 'GPUI_UPDATE_SIGNING_KEY is required' }
+          if ([string]::IsNullOrEmpty($title)) { $title = "Test build ($tag)" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "title=$title" >> $env:GITHUB_OUTPUT
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Checkout application
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: mouse-battery
+          persist-credentials: false
+
+      - name: Checkout latest private core
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
+          path: mouse-battery-core
+          token: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the repository-pinned toolchain
+        working-directory: mouse-battery
+        run: |
+          $toolchain = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([0-9.]+)"$').Matches.Groups[1].Value
+          if ([string]::IsNullOrEmpty($toolchain)) { throw 'Missing pinned toolchain' }
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain installation failed' }
+
+      - name: Build public key helper without access to the signing secret
+        id: helper
+        working-directory: mouse-battery
+        run: |
+          cargo build --example release_manifest
+          if ($LASTEXITCODE -ne 0) { throw 'Helper build failed' }
+          $metadata = (& cargo metadata --no-deps --locked --format-version 1 | Out-String) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to locate helper' }
+          $path = Join-Path $metadata.target_directory 'debug/examples/release_manifest.exe'
+          if (!(Test-Path $path)) { throw 'Helper executable missing' }
+          "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Derive the official public update key
+        id: signing
+        working-directory: mouse-battery
+        env:
+          SIGNER: ${{ steps.helper.outputs.path }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          $key = (& $env:SIGNER public-key | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $key -cnotmatch '^[0-9a-f]{64}$') { throw 'Unable to derive public key' }
+          "public_key=$key" >> $env:GITHUB_OUTPUT
+
+      - name: Verify both packages and build Windows test executable
+        working-directory: mouse-battery
+        env:
+          GPUI_UPDATE_PUBLIC_KEY: ${{ steps.signing.outputs.public_key }}
+        run: |
+          ./scripts/Verify.ps1 -OutDir out/release
+          $report = Get-Content out/release/evidence/verification.json -Raw | ConvertFrom-Json
+          $info = (Get-Item $report.artifact.path).VersionInfo
+          if ($info.ProductVersion -ne $env:APP_VERSION) { throw 'Embedded ProductVersion differs from app_version' }
+          if ($info.FileVersion -ne "$($env:APP_VERSION).0") { throw 'Embedded FileVersion differs from app_version' }
+
+      - name: Stage Windows pre-release assets
+        working-directory: mouse-battery
+        env:
+          RELEASE_TAG: ${{ steps.identity.outputs.tag }}
+          APP_VERSION: ${{ steps.identity.outputs.version }}
+          EXPECTED_PUBLIC_KEY: ${{ steps.signing.outputs.public_key }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = Get-Content out/release/evidence/verification.json -Raw | ConvertFrom-Json
+          $src = (Resolve-Path -LiteralPath $report.artifact.path).Path
+          $bytes = [IO.File]::ReadAllBytes($src)
+          $needle = [System.Text.Encoding]::ASCII.GetBytes($env:EXPECTED_PUBLIC_KEY)
+          $found = $false
+          for ($i = 0; $i -le $bytes.Length - $needle.Length; $i++) {
+            $match = $true
+            for ($j = 0; $j -lt $needle.Length; $j++) {
+              if ($bytes[$i + $j] -ne $needle[$j]) { $match = $false; break }
+            }
+            if ($match) { $found = $true; break }
+          }
+          if (-not $found) { throw 'Official GPUI_UPDATE_PUBLIC_KEY was not embedded into Windows executable' }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $name = "WirelessDeviceBatteryMonitor-v$($env:APP_VERSION)-$($env:RELEASE_TAG).exe"
+          $dest = Join-Path (Resolve-Path dist) $name
+          Copy-Item -LiteralPath $src -Destination $dest -Force
+          $sha = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $dest).Length
+          "$sha  $name" | Set-Content -Path dist/SHA256SUMS-windows.txt -Encoding ascii
+          [ordered]@{
+            version = $env:APP_VERSION
+            tag = $env:RELEASE_TAG
+            platform = 'windows-x64'
+            artifact = $name
+            sha256 = $sha
+            size = $size
+            app_commit = $report.source.app_commit
+            core_commit = $report.source.core_commit
+            update_key_embedded = $true
+          } | ConvertTo-Json -Depth 4 | Set-Content -Path dist/build-info-windows.json -Encoding utf8
+
+      - name: Upload Windows pre-release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-prerelease
+          path: |
+            mouse-battery/dist/WirelessDeviceBatteryMonitor-v${{ steps.identity.outputs.version }}-${{ steps.identity.outputs.tag }}.exe
+            mouse-battery/dist/SHA256SUMS-windows.txt
+            mouse-battery/dist/build-info-windows.json
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build updatable macOS Universal test DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate test pre-release parameters
+        id: identity
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_VERSION: ${{ inputs.app_version }}
+          PRIVATE_CORE_ACCESS_TOKEN: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s' "$INPUT_TAG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          version="$(printf '%s' "$INPUT_VERSION" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^v//')"
+          [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid pre-release tag: $tag" >&2; exit 1; }
+          if [[ "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo 'Stable vMAJOR.MINOR.PATCH tags must use Build and Release workflow' >&2
+            exit 1
+          fi
+          [[ "$version" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] || {
+            echo "Invalid app_version: $version" >&2
+            exit 1
+          }
+          [[ "$PRIVATE_CORE_ACCESS_TOKEN" =~ [^[:space:]] ]] || { echo 'PRIVATE_CORE_ACCESS_TOKEN is required' >&2; exit 1; }
+          [[ "$GPUI_UPDATE_SIGNING_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'GPUI_UPDATE_SIGNING_KEY is required' >&2; exit 1; }
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'APP_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+
+      - name: Checkout application
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: mouse-battery
+          persist-credentials: false
+
+      - name: Checkout latest private core
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ secrets.PRIVATE_CORE_REPOSITORY || 'ZGMFX01A/mouse-battery-core' }}
+          path: mouse-battery-core
+          token: ${{ secrets.PRIVATE_CORE_ACCESS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the repository-pinned toolchain
+        working-directory: mouse-battery
+        run: |
+          set -euo pipefail
+          toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+          [[ -n "$toolchain" ]]
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Build public key helper without access to the signing secret
+        id: helper
+        working-directory: mouse-battery
+        run: |
+          set -euo pipefail
+          cargo build --example release_manifest
+          target_dir="$(cargo metadata --no-deps --locked --format-version 1 | jq -er .target_directory)"
+          signer="$target_dir/debug/examples/release_manifest"
+          [[ -x "$signer" ]]
+          printf 'path=%s\n' "$signer" >> "$GITHUB_OUTPUT"
+
+      - name: Derive the official public update key
+        id: signing
+        env:
+          SIGNER: ${{ steps.helper.outputs.path }}
+          GPUI_UPDATE_SIGNING_KEY: ${{ secrets.GPUI_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          key="$("$SIGNER" public-key)"
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          printf 'public_key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Check the application and core on macOS
+        working-directory: mouse-battery
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo fmt --manifest-path ../mouse-battery-core/Cargo.toml --check
+          cargo clippy --bin mouse-battery-gpui --tests --example release_manifest -- -D warnings
+          cargo clippy -p battery-protocol -- -D warnings
+          cargo test --locked -p battery-protocol
+          cargo test --locked --bin mouse-battery-gpui
+
+      - name: Build the Universal application and disk image
+        working-directory: mouse-battery
+        env:
+          GPUI_UPDATE_PUBLIC_KEY: ${{ steps.signing.outputs.public_key }}
+          WDBM_CODESIGN_IDENTITY: ${{ secrets.WDBM_CODESIGN_IDENTITY }}
+        run: ./scripts/build-macos.sh --version "$APP_VERSION" --arch universal --out-dir dist
+
+      - name: Stage macOS pre-release assets
+        working-directory: mouse-battery
+        env:
+          RELEASE_TAG: ${{ steps.identity.outputs.tag }}
+          APP_VERSION: ${{ steps.identity.outputs.version }}
+          EXPECTED_PUBLIC_KEY: ${{ steps.signing.outputs.public_key }}
+        run: |
+          set -euo pipefail
+          bin="dist/WirelessDeviceBatteryMonitor.app/Contents/MacOS/WirelessDeviceBatteryMonitor"
+          grep -aFq "$EXPECTED_PUBLIC_KEY" "$bin" || {
+            echo 'Official GPUI_UPDATE_PUBLIC_KEY was not embedded into macOS universal binary' >&2
+            exit 1
+          }
+          src_dmg="dist/WirelessDeviceBatteryMonitor-macOS-v${APP_VERSION}.dmg"
+          [[ -s "$src_dmg" ]]
+          upload_name="WirelessDeviceBatteryMonitor-macOS-v${APP_VERSION}-${RELEASE_TAG}.dmg"
+          cp -f "$src_dmg" "dist/$upload_name"
+          checksum="$(shasum -a 256 < "dist/$upload_name")"
+          sha256="${checksum%% *}"
+          printf '%s  %s\n' "$sha256" "$upload_name" > dist/SHA256SUMS-macos.txt
+
+      - name: Upload macOS pre-release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-prerelease
+          path: |
+            mouse-battery/dist/WirelessDeviceBatteryMonitor-macOS-v${{ steps.identity.outputs.version }}-${{ steps.identity.outputs.tag }}.dmg
+            mouse-battery/dist/SHA256SUMS-macos.txt
+            mouse-battery/dist/build-info-macos.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish Windows & macOS GitHub Pre-release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified Windows and macOS artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build-windows.outputs.tag }}
+          APP_VERSION: ${{ needs.build-windows.outputs.version }}
+          RELEASE_TITLE: ${{ needs.build-windows.outputs.title }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          win_exe="WirelessDeviceBatteryMonitor-v${APP_VERSION}-${RELEASE_TAG}.exe"
+          mac_dmg="WirelessDeviceBatteryMonitor-macOS-v${APP_VERSION}-${RELEASE_TAG}.dmg"
+          [[ -s "$win_exe" && -s "$mac_dmg" ]]
+          cat SHA256SUMS-windows.txt SHA256SUMS-macos.txt > SHA256SUMS.txt
+
+          cat > notes.md <<EOF
+          ## Experimental Test Pre-release (\`${RELEASE_TAG}\`)
+
+          - **Windows x64**: \`${win_exe}\`
+          - **macOS Universal (Apple Silicon + Intel)**: \`${mac_dmg}\`
+          - **Embedded base version**: \`${APP_VERSION}\` (official stable update channel and verified public update key retained; current stable \`${APP_VERSION}\` will not overwrite this build, and future stable releases newer than \`${APP_VERSION}\` remain eligible for in-app updates).
+          - **Isolated from stable release channel**: marked as Pre-release without update manifests so stable users are unaffected.
+
+          SHA-256 checksums are provided in \`SHA256SUMS.txt\`.
+
+          ---
+
+          中文：本预发布包为 Windows x64 与 macOS Universal 双平台测试版，内部版本对齐 \`${APP_VERSION}\` 并保留官方更新公钥（不会被当前 \`${APP_VERSION}\` 正式版覆盖，后续发布高于 \`${APP_VERSION}\` 的正式版可直接通过应用内自动更新升级）。仅供对应 Issue 实机验证使用，不影响正式版更新通道。
+          EOF
+
+          if gh release view "$RELEASE_TAG" --json isPrerelease >/dev/null 2>&1; then
+            is_pre="$(gh release view "$RELEASE_TAG" --json isPrerelease --jq .isPrerelease)"
+            [[ "$is_pre" == "true" ]] || {
+              echo "Refusing to overwrite non-prerelease $RELEASE_TAG" >&2
+              exit 1
+            }
+            gh release upload "$RELEASE_TAG" \
+              "$win_exe" "$mac_dmg" SHA256SUMS.txt build-info-windows.json build-info-macos.json \
+              --clobber
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file notes.md
+          else
+            gh release create "$RELEASE_TAG" \
+              "$win_exe" "$mac_dmg" SHA256SUMS.txt build-info-windows.json build-info-macos.json \
+              --target "$TARGET_SHA" \
+              --prerelease \
+              --title "$RELEASE_TITLE" \
+              --notes-file notes.md
+          fi

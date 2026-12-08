@@ -14,6 +14,10 @@ use std::{
 };
 pub const POLL_INTERVALS: [u64; 7] = [5, 10, 15, 30, 60, 120, 300];
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 30;
+/// 定期重新扫描设备的间隔（秒）；0 为关闭，其余为 1、3、5、10、30 分钟。
+pub const RESCAN_INTERVALS: [u64; 6] = [0, 60, 180, 300, 600, 1800];
+/// 默认关闭定期重扫，旧配置沿用原有发现行为，不增加设备 I/O。
+pub const DEFAULT_RESCAN_INTERVAL_SECS: u64 = 0;
 /// 托盘左键浮窗的默认逻辑尺寸（宽 × 高，单位：逻辑像素）。
 pub const FLYOUT_WINDOW_SIZE: [u32; 2] = [380, 540];
 /// 右键设置窗口的默认逻辑尺寸（宽 × 高，单位：逻辑像素）。
@@ -188,6 +192,9 @@ pub struct Prefs {
     pub update_mirrors: Vec<String>,
     pub low: u8,
     pub poll_interval_secs: u64,
+    /// 定期重新扫描设备间隔（秒，0 表示关闭），独立于电量轮询间隔。
+    #[serde(default)]
+    pub rescan_interval_secs: u64,
     pub keyboard: Option<String>,
     /// `keyboard` remains the logical key for names and settings; this is its current transport.
     pub keyboard_connection: Option<KeyboardConnection>,
@@ -240,6 +247,7 @@ impl Default for Prefs {
             update_mirrors: vec![crate::update::DEFAULT_MIRROR.into()],
             low: 20,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
+            rescan_interval_secs: DEFAULT_RESCAN_INTERVAL_SECS,
             keyboard: None,
             keyboard_connection: None,
             bluetooth: Default::default(),
@@ -299,6 +307,11 @@ impl Prefs {
         } else {
             DEFAULT_POLL_INTERVAL_SECS * 1000
         }
+    }
+    /// 返回生效的定期重新扫描间隔（毫秒）；关闭或非合法挡位时返回 `None`。
+    pub fn rescan_ms(&self) -> Option<u64> {
+        (self.rescan_interval_secs > 0 && RESCAN_INTERVALS.contains(&self.rescan_interval_secs))
+            .then(|| self.rescan_interval_secs * 1000)
     }
     pub fn bound(&self, d: &Descriptor) -> bool {
         match d.kind {
@@ -727,8 +740,11 @@ impl Prefs {
         };
         match read() {
             Ok(b) => {
-                let v: Self =
+                let mut v: Self =
                     serde_json::from_slice(&b).map_err(|e| format!("Invalid preferences: {e}"))?;
+                if !RESCAN_INTERVALS.contains(&v.rescan_interval_secs) {
+                    v.rescan_interval_secs = DEFAULT_RESCAN_INTERVAL_SECS;
+                }
                 if v.glass > 100
                     || ![0, 10, 20, 30].contains(&v.low)
                     || !POLL_INTERVALS.contains(&v.poll_interval_secs)
@@ -1253,6 +1269,7 @@ pub enum Command {
     SetPriority(Priority),
     SetLow(u8),
     SetPollInterval(u64),
+    SetRescanInterval(u64),
     DeviceRequest(DeviceJob),
     Low,
     Alias(String, String),
@@ -1320,6 +1337,9 @@ impl Prefs {
             Command::SetLow(v) if [0, 10, 20, 30].contains(v) => self.low = *v,
             Command::SetPollInterval(v) if POLL_INTERVALS.contains(v) => {
                 self.poll_interval_secs = *v
+            }
+            Command::SetRescanInterval(v) if RESCAN_INTERVALS.contains(v) => {
+                self.rescan_interval_secs = *v
             }
             Command::SetStyle(v) => self.style = v.clone(),
             Command::AutoUpdate => self.auto_update = !self.auto_update,
@@ -1988,6 +2008,48 @@ mod tests {
             assert!(!prefs.change(&Command::SetPollInterval(seconds), &[]));
             assert_eq!(prefs, old);
         }
+    }
+    #[test]
+    fn rescan_preferences_default_to_off_and_normalize_invalid_intervals() {
+        assert_eq!(Prefs::default().rescan_interval_secs, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r#"{"low":20}"#).unwrap();
+        assert_eq!(Prefs::load(&path).unwrap().rescan_ms(), None);
+        for seconds in [0, 60, 180, 300, 600, 1800, 1, 120, u64::MAX] {
+            std::fs::write(
+                &path,
+                format!(r#"{{"low":20,"rescan_interval_secs":{seconds}}}"#),
+            )
+            .unwrap();
+            let prefs = Prefs::load(&path).unwrap();
+            let expected = match seconds {
+                60 | 180 | 300 | 600 | 1800 => seconds,
+                _ => 0,
+            };
+            assert_eq!(prefs.rescan_interval_secs, expected);
+            assert_eq!(
+                prefs.rescan_ms(),
+                (expected != 0).then_some(expected * 1000)
+            );
+            assert_eq!(prefs.low, 20);
+        }
+    }
+
+    #[test]
+    fn rescan_command_validates_before_changing_preferences() {
+        let mut prefs = Prefs::default();
+        for seconds in [60, 180, 300, 600, 1800, 0] {
+            let command: Command =
+                serde_json::from_value(serde_json::json!({"SetRescanInterval":seconds})).unwrap();
+            assert!(prefs.change(&command, &[]));
+            assert_eq!(prefs.rescan_interval_secs, seconds);
+            assert_eq!(prefs.rescan_ms(), (seconds != 0).then_some(seconds * 1000));
+        }
+        assert!(!prefs.change(&Command::SetRescanInterval(15), &[]));
+        assert_eq!(prefs.rescan_interval_secs, 0);
+        prefs.rescan_interval_secs = u64::MAX;
+        assert_eq!(prefs.rescan_ms(), None);
     }
     #[test]
     fn refuse_unknown() {

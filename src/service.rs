@@ -390,11 +390,57 @@ fn merge_bluetooth_discovery<T>(
 fn schedule_device_scan(pending: &mut Option<Instant>, now: Instant) {
     pending.get_or_insert(now + Duration::from_millis(300));
 }
-fn next_poll(slots: &HashMap<String, Slot>, discovery: Option<u64>, now: u64) -> u64 {
+/// 独立于电量轮询的定期设备重扫调度器，按设定间隔触发 `recover_only` 枚举以发现重连设备。
+#[derive(Default)]
+struct PeriodicRescan {
+    rescan_ms: Option<u64>,
+    periodic_rescan_at: Option<u64>,
+}
+
+impl PeriodicRescan {
+    fn configure(&mut self, rescan_ms: Option<u64>, now: u64) {
+        if self.rescan_ms != rescan_ms {
+            self.rescan_ms = rescan_ms;
+            self.restart(now);
+        }
+    }
+
+    fn restart(&mut self, now: u64) {
+        self.periodic_rescan_at = self.rescan_ms.map(|ms| now + ms);
+    }
+
+    fn deadline(&self, applicable: bool, suspended: bool, probe_pending: bool) -> Option<u64> {
+        self.periodic_rescan_at
+            .filter(|_| applicable && !suspended && !probe_pending)
+    }
+
+    fn request_scan(
+        &self,
+        deadline: Option<u64>,
+        now: u64,
+        flags: &mut u16,
+        recover_only: &mut bool,
+    ) -> bool {
+        if *flags & SCAN != 0 || deadline.is_none_or(|at| now < at) {
+            return false;
+        }
+        *recover_only = true;
+        *flags |= SCAN;
+        true
+    }
+}
+
+fn next_poll(
+    slots: &HashMap<String, Slot>,
+    discovery: Option<u64>,
+    periodic_rescan: Option<u64>,
+    now: u64,
+) -> u64 {
     slots
         .values()
         .map(|s| s.due)
         .chain(discovery)
+        .chain(periodic_rescan)
         .min()
         .unwrap_or(now + 3_600_000)
 }
@@ -844,6 +890,21 @@ impl CompatibleScan {
         }
     }
 
+    fn finish_discovery<T>(
+        &mut self,
+        discovery: Result<(T, Option<ProbeJob>), String>,
+        periodic: bool,
+    ) -> Result<T, String> {
+        let (found, job) = discovery.inspect_err(|_| {
+            // 定期枚举失败不清除尚在退避的记录，下一次探测仍按原期限唤醒。
+            if !periodic {
+                self.cache.reset(self.scope);
+            }
+        })?;
+        self.submit(job);
+        Ok(found)
+    }
+
     fn submit(&mut self, job: Option<ProbeJob>) {
         if self.probe_in_flight.is_none()
             && let (Some(control), Some(job)) = (&self.control, job)
@@ -985,6 +1046,7 @@ fn run(
         .then(|| sig.probe_control.lock().unwrap().clone())
         .map(|control| CompatibleScan::new(scope, control));
     let mut discovery_at = interval_ms;
+    let mut periodic_rescan = PeriodicRescan::default();
     let mut unpaired = Vec::<Descriptor>::new();
     #[cfg(windows)]
     let mut apple_audio = bluetooth::apple_audio::Monitor::default();
@@ -1040,6 +1102,7 @@ fn run(
                 t.close();
             }
             let t = clock();
+            periodic_rescan.restart(t);
             for slot in slots.values_mut() {
                 slot.rebaseline = true;
                 slot.fail = 0;
@@ -1087,7 +1150,15 @@ fn run(
             delay = Duration::from_secs(3600);
             continue;
         }
-        let new_interval = state.lock().unwrap().prefs.poll_ms();
+        let (new_interval, rescan_ms, scan_applicable) = {
+            let st = state.lock().unwrap();
+            (
+                st.prefs.poll_ms(),
+                st.prefs.rescan_ms(),
+                !bt || !st.prefs.bluetooth.is_empty(),
+            )
+        };
+        periodic_rescan.configure(rescan_ms, clock());
         if interval_ms != new_interval {
             interval_ms = new_interval;
             let now = clock();
@@ -1099,7 +1170,7 @@ fn run(
             discovery_at = now;
         }
         if first {
-            if !bt || !state.lock().unwrap().prefs.bluetooth.is_empty() {
+            if scan_applicable {
                 flags |= SCAN
             }
             first = false
@@ -1193,6 +1264,9 @@ fn run(
                 }
             }
         }
+        let probe_pending = compatible
+            .as_ref()
+            .is_some_and(|p| p.awaiting_generation(Instant::now()));
         let mut recover_keyboard = false;
         if clock() >= discovery_at {
             // An existing descriptor can contain obsolete Windows endpoint IDs.
@@ -1206,9 +1280,6 @@ fn run(
                 bt,
             );
             let stale_key = !bt && stale_keyboard(&slots, &state.lock().unwrap().prefs);
-            let probe_pending = compatible
-                .as_ref()
-                .is_some_and(|p| p.awaiting_generation(Instant::now()));
             if (missing.0 || missing.1 || stale_bt || stale_key)
                 && flags & SCAN == 0
                 && !probe_pending
@@ -1222,7 +1293,19 @@ fn run(
             recover_keyboard = missing.1;
             discovery_at = clock() + interval_ms;
         }
+        let periodic_scan = periodic_rescan.request_scan(
+            periodic_rescan.deadline(scan_applicable, suspended, probe_pending),
+            clock(),
+            &mut flags,
+            &mut recover_only,
+        );
         if flags & SCAN != 0 {
+            let show_scan_note = !recover_only
+                || sync.is_some()
+                || job.is_some()
+                || compatible
+                    .as_ref()
+                    .is_some_and(|p| p.manual_probe.is_some());
             if let Some(p) = compatible.as_mut() {
                 if !continuation {
                     p.advance(&sig);
@@ -1257,16 +1340,8 @@ fn run(
                     }
                 };
                 let private = if let Some(p) = compatible.as_mut() {
-                    match hid::discover_private_bluetooth_compatible(p.options()) {
-                        Ok((targets, job)) => {
-                            p.submit(job);
-                            Ok(targets)
-                        }
-                        Err(error) => {
-                            p.cache.reset(scope);
-                            Err(error)
-                        }
-                    }
+                    let discovery = hid::discover_private_bluetooth_compatible(p.options());
+                    p.finish_discovery(discovery, periodic_scan)
                 } else {
                     hid::discover_private_bluetooth_in_mode(mode)
                 }
@@ -1317,16 +1392,8 @@ fn run(
                 targets
             } else {
                 let found = if let Some(p) = compatible.as_mut() {
-                    match hid::discover_inventory_compatible(p.options()) {
-                        Ok((found, job)) => {
-                            p.submit(job);
-                            Ok(found)
-                        }
-                        Err(error) => {
-                            p.cache.reset(scope);
-                            Err(error)
-                        }
-                    }
+                    let discovery = hid::discover_inventory_compatible(p.options());
+                    p.finish_discovery(discovery, periodic_scan)
                 } else {
                     hid::discover_inventory_with_diagnostics_in_mode(mode)
                 };
@@ -1472,22 +1539,24 @@ fn run(
                             }
                         }
                     }
-                    st.note = Some(if let Some(e) = manual_err.as_ref() {
-                        e.clone()
-                    } else if warnings.is_empty() {
-                        if bt {
-                            Notice::BluetoothScanComplete
+                    if show_scan_note {
+                        st.note = Some(if let Some(e) = manual_err.as_ref() {
+                            e.clone()
+                        } else if warnings.is_empty() {
+                            if bt {
+                                Notice::BluetoothScanComplete
+                            } else {
+                                Notice::HidScanComplete
+                            }
                         } else {
-                            Notice::HidScanComplete
-                        }
-                    } else {
-                        warnings.sort();
-                        warnings.dedup();
-                        warnings.truncate(3);
-                        let m = Notice::DiscoveryWarnings(warnings);
-                        manual_err = Some(m.clone());
-                        m
-                    });
+                            warnings.sort();
+                            warnings.dedup();
+                            warnings.truncate(3);
+                            let m = Notice::DiscoveryWarnings(warnings);
+                            manual_err = Some(m.clone());
+                            m
+                        });
+                    }
                     publish_device_rows(&mut st, &slots, &devices, &unpaired, &[], bt);
                 }
                 Err(e) => {
@@ -1500,10 +1569,14 @@ fn run(
                         Notice::HidScanFailed
                     };
                     manual_err = Some(notice.clone());
-                    state.lock().unwrap().note = Some(notice);
+                    if show_scan_note {
+                        state.lock().unwrap().note = Some(notice);
+                    }
                 }
             }
-            discovery_at = clock() + interval_ms;
+            let now = clock();
+            discovery_at = now + interval_ms;
+            periodic_rescan.restart(now);
             if let Some(p) = compatible.as_mut() {
                 if keep_pending_keyboard {
                     p.keyboard_inventory = keyboard_inventory.take();
@@ -1854,7 +1927,14 @@ fn run(
             || (bt && stale_bluetooth(&slots, &prefs))
             || (!bt && stale_keyboard(&slots, &prefs)))
         .then_some(discovery_at);
-        let next = next_poll(&slots, discovery, clock());
+        let periodic_deadline = periodic_rescan.deadline(
+            !bt || !prefs.bluetooth.is_empty(),
+            suspended,
+            compatible
+                .as_ref()
+                .is_some_and(|p| p.awaiting_generation(Instant::now())),
+        );
+        let next = next_poll(&slots, discovery, periodic_deadline, clock());
         delay = Duration::from_millis(next.saturating_sub(clock()).max(25));
         if category_pending {
             delay = delay.min(Duration::from_millis(100));
@@ -3224,8 +3304,86 @@ mod tests {
     }
     #[test]
     fn startup_without_targets_retries_discovery_before_hour_long_idle() {
-        assert_eq!(next_poll(&HashMap::new(), Some(15_000), 0), 15_000);
+        assert_eq!(next_poll(&HashMap::new(), Some(15_000), None, 0), 15_000);
     }
+    #[test]
+    fn periodic_rescan_is_independent_and_restarts_after_scan_or_resume() {
+        let mut periodic = PeriodicRescan::default();
+        let mut prefs = Prefs::default();
+        let (mut flags, mut recover_only) = (0, false);
+        periodic.request_scan(
+            periodic.deadline(true, false, false),
+            180_000,
+            &mut flags,
+            &mut recover_only,
+        );
+        assert_eq!(flags, 0);
+
+        prefs.rescan_interval_secs = 60;
+        periodic.configure(prefs.rescan_ms(), 100);
+        let deadline = periodic.deadline(true, false, false);
+        assert_eq!(next_poll(&HashMap::new(), None, deadline, 100), 60_100);
+        periodic.request_scan(deadline, 60_099, &mut flags, &mut recover_only);
+        assert_eq!(flags, 0);
+        for (bound, suspended, pending) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let blocked = periodic.deadline(bound, suspended, pending);
+            assert_eq!(blocked, None);
+            periodic.request_scan(blocked, 60_100, &mut flags, &mut recover_only);
+            assert_eq!(flags, 0);
+        }
+        assert!(periodic.request_scan(deadline, 60_100, &mut flags, &mut recover_only));
+        assert_eq!(flags, SCAN);
+        assert!(recover_only);
+
+        recover_only = false;
+        assert!(!periodic.request_scan(deadline, 60_100, &mut flags, &mut recover_only));
+        assert!(!recover_only);
+        periodic.restart(60_200);
+        assert_eq!(periodic.deadline(true, false, false), Some(120_200));
+
+        periodic.configure(Some(180_000), 70_000);
+        periodic.configure(Some(180_000), 80_000);
+        assert_eq!(periodic.deadline(true, false, false), Some(250_000));
+        periodic.restart(300_000);
+        assert_eq!(periodic.deadline(true, false, false), Some(480_000));
+        periodic.configure(None, 310_000);
+        assert_eq!(periodic.deadline(true, false, false), None);
+    }
+
+    #[test]
+    fn periodic_recovery_preserves_the_existing_endpoint_and_protocol_poll_deadline() {
+        for minimum_ms in [300_000, 600_000] {
+            let prior = FakeEndpoint::new("open", "Headset", None, None);
+            let new = FakeEndpoint::new("enumerated", "Headset", None, None);
+            let mut slot = Slot::new(prior.info.clone(), 0);
+            slot.set_interval(30_000, minimum_ms, 0);
+            slot.apply(Err("offline".into()), 0, false);
+            let mut slots = HashMap::from([(prior.info.id.clone(), slot)]);
+            let mut old = vec![prior];
+
+            let mut periodic = PeriodicRescan::default();
+            periodic.configure(Some(60_000), 0);
+            let (mut flags, mut recover_only) = (0, false);
+            periodic.request_scan(
+                periodic.deadline(true, false, false),
+                60_000,
+                &mut flags,
+                &mut recover_only,
+            );
+            assert_eq!(flags, SCAN);
+            let target = merge_discovered_target(new, &mut old, &mut slots, recover_only);
+            assert_eq!(target.tag, "open");
+            let slot = slots.get_mut(&target.info.id).unwrap();
+            slot.set_interval(30_000, minimum_ms, 60_000);
+            assert_eq!(slot.last_poll, Some(0));
+            assert_eq!(slot.due, minimum_ms);
+        }
+    }
+
     #[test]
     fn stale_bluetooth_descriptor_is_rediscovered_even_when_its_id_is_present() {
         let mut state = State::demo();
@@ -3248,7 +3406,7 @@ mod tests {
         let mut mouse = slot();
         mouse.due = 60_000;
         let slots = HashMap::from([("a".into(), mouse)]);
-        assert_eq!(next_poll(&slots, Some(15_000), 0), 15_000);
+        assert_eq!(next_poll(&slots, Some(15_000), None, 0), 15_000);
     }
     #[test]
     fn offline_target_is_retried_within_thirty_seconds() {

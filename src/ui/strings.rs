@@ -190,7 +190,18 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Check online and offline devices at this interval",
             "Проверять устройства в сети и не в сети с этим интервалом",
         ),
+        "settings.rescan_interval.title" => (
+            "定期重新扫描设备",
+            "Periodic Device Rescan",
+            "Периодический поиск устройств",
+        ),
+        "settings.rescan_interval.subtitle" => (
+            "查找重新连接的设备，不改变电量轮询频率",
+            "Find reconnected devices without changing battery polling",
+            "Искать подключившиеся снова устройства без изменения частоты опроса",
+        ),
         "settings.seconds" => ("秒", "s", "с"),
+        "settings.minutes" => ("分钟", "min", "мин"),
         "settings.auto_refresh.subtitle" => (
             "仅控制此窗口的电量状态同步",
             "Synchronize battery status in this window",

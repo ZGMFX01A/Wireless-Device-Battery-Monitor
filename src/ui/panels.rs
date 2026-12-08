@@ -1116,6 +1116,33 @@ impl Panel {
                 ),
             ),
         );
+        let rescan = p.rescan_interval_secs;
+        group = group.child(
+            self.group(
+                "rescan_interval",
+                k,
+                false,
+                self.step(
+                    "rescan-interval",
+                    if rescan == 0 {
+                        self.t("settings.off").into()
+                    } else {
+                        format!("{} {}", rescan / 60, self.t("settings.minutes"))
+                    },
+                    RESCAN_INTERVALS
+                        .into_iter()
+                        .rev()
+                        .find(|v| *v < rescan)
+                        .map(Command::SetRescanInterval),
+                    RESCAN_INTERVALS
+                        .into_iter()
+                        .find(|v| *v > rescan)
+                        .map(Command::SetRescanInterval),
+                    k,
+                    cx,
+                ),
+            ),
+        );
         let themes = [
             ("auto", Theme::Auto),
             ("light", Theme::Light),
