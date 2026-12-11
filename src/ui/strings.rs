@@ -376,6 +376,34 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.taskbar_position.taskbar_left" => {
             ("任务栏左侧", "Left of taskbar", "Слева на панели")
         }
+        "settings.taskbar_monitor.title" => {
+            ("任务栏显示器", "Taskbar Monitor", "Монитор панели задач")
+        }
+        "settings.taskbar_monitor.subtitle" => (
+            "选择在哪块屏幕的任务栏显示电量",
+            "Choose which monitor’s taskbar shows battery levels",
+            "Выберите монитор для отображения заряда на панели задач",
+        ),
+        "settings.taskbar_monitor.primary" => (
+            "主屏（默认）",
+            "Primary monitor (default)",
+            "Основной монитор (по умолчанию)",
+        ),
+        "settings.taskbar_monitor.disconnected" => (
+            "副屏已断开 · 暂用主屏",
+            "Monitor disconnected · using primary",
+            "Монитор отключён · временно на основном",
+        ),
+        "settings.taskbar_monitor.no_taskbar" => (
+            "{monitor}（无可用任务栏，暂用主屏）",
+            "{monitor} (taskbar unavailable; using primary)",
+            "{monitor} (панель недоступна; временно на основном)",
+        ),
+        "settings.taskbar_monitor.now_primary" => (
+            "{monitor}（当前为主屏）",
+            "{monitor} (now the primary monitor)",
+            "{monitor} (теперь основной монитор)",
+        ),
         #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.title" => (
             "任务栏电量排列",
@@ -452,6 +480,7 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         ),
         "taskbar.menu.open" => ("打开设备面板", "Open Panel", "Открыть панель"),
         "taskbar.menu.position" => ("小组件显示位置", "Widget Position", "Позиция виджета"),
+        "taskbar.menu.monitor" => ("显示器", "Monitor", "Монитор"),
         "taskbar.menu.layout" => ("图标排列方式", "Icon Layout", "Расположение значка"),
         "taskbar.menu.backdrop" => (
             "任务栏文字背景",

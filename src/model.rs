@@ -214,6 +214,9 @@ pub struct Prefs {
     /// 任务栏多设备小组件的停靠位置。
     #[serde(default)]
     pub taskbar_position: TaskbarPosition,
+    /// 任务栏小组件的目标显示器标识；未设置时跟随主屏。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar_monitor: Option<String>,
     /// 任务栏多设备小组件的图标与百分比布局。
     #[serde(default)]
     pub taskbar_layout: TaskbarLayout,
@@ -258,6 +261,7 @@ impl Default for Prefs {
             taskbar_devices: Vec::new(),
             taskbar_hidden_devices: Default::default(),
             taskbar_position: Default::default(),
+            taskbar_monitor: None,
             taskbar_layout: Default::default(),
             taskbar_backdrop: false,
             last_star_prompt_at: 0,
@@ -1298,6 +1302,7 @@ pub enum Command {
     ToggleTaskbarDevice(String),
     ClearTaskbarDevices,
     SetTaskbarPosition(TaskbarPosition),
+    SetTaskbarMonitor(Option<String>),
     SetTaskbarLayout(TaskbarLayout),
     SetTaskbarBackdrop(bool),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
@@ -1441,6 +1446,13 @@ impl Prefs {
                 }
             }
             Command::SetTaskbarPosition(v) => self.taskbar_position = v.clone(),
+            Command::SetTaskbarMonitor(v) => {
+                self.taskbar_monitor = v
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
             Command::SetTaskbarLayout(v) => self.taskbar_layout = v.clone(),
             Command::SetTaskbarBackdrop(v) => self.taskbar_backdrop = *v,
             Command::RecordStarPrompt(ts) if *ts > 0 => {
@@ -2270,6 +2282,35 @@ mod formal_review_tests {
         assert_eq!(loaded, prefs);
         assert!(prefs.change(&Command::ClearTaskbarDevices, &demo.candidates));
         assert!(!prefs.taskbar_pinned(&mouse_id));
+    }
+
+    #[test]
+    fn taskbar_monitor_defaults_to_primary_and_persists_normalized_id() {
+        let mut prefs: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
+        assert_eq!(prefs.taskbar_monitor, None);
+        assert!(
+            serde_json::to_value(&prefs)
+                .unwrap()
+                .get("taskbar_monitor")
+                .is_none()
+        );
+
+        let id = r"\\?\DISPLAY#TestMonitor";
+        assert!(prefs.change(&Command::SetTaskbarMonitor(Some(format!("  {id}\t"))), &[]));
+        assert_eq!(prefs.taskbar_monitor.as_deref(), Some(id));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences-v2.json");
+        prefs.save(&path).unwrap();
+        assert_eq!(
+            Prefs::load(&path).unwrap().taskbar_monitor.as_deref(),
+            Some(id)
+        );
+
+        for reset in [Some(" \t ".to_owned()), Some(String::new()), None] {
+            prefs.change(&Command::SetTaskbarMonitor(Some(id.into())), &[]);
+            assert!(prefs.change(&Command::SetTaskbarMonitor(reset), &[]));
+            assert_eq!(prefs.taskbar_monitor, None);
+        }
     }
 
     #[test]

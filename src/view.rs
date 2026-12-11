@@ -663,6 +663,13 @@ fn input_monitoring_denied() -> bool {
     battery_protocol::hid::input_monitoring_granted() == Some(false)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsPopup {
+    TrayPriority,
+    #[cfg(windows)]
+    TaskbarMonitor,
+}
+
 struct Panel {
     state: State,
     mode: Mode,
@@ -694,7 +701,9 @@ struct Panel {
     scroll: [ScrollHandle; 2],
     drag_scroll: Option<f32>,
     last_scroll: (i32, i32),
-    popup: bool,
+    popup: Option<SettingsPopup>,
+    #[cfg(windows)]
+    taskbar_monitors: Vec<crate::taskbar::MonitorOption>,
     modal: Option<Dialog>,
     modal_subs: Vec<Subscription>,
     focus: FocusHandle,
@@ -737,6 +746,11 @@ impl Panel {
         let sub = cx.observe_window_activation(w, |s: &mut Panel, w, cx| {
             if w.is_window_active() {
                 s.has_focus = true;
+                #[cfg(windows)]
+                if s.settings_open {
+                    s.refresh_taskbar_monitors();
+                    cx.notify();
+                }
                 #[cfg(target_os = "macos")]
                 if s.managed {
                     let input = input_monitoring_denied();
@@ -799,7 +813,13 @@ impl Panel {
             scroll: Default::default(),
             drag_scroll: None,
             last_scroll: (0, 0),
-            popup: false,
+            popup: None,
+            #[cfg(windows)]
+            taskbar_monitors: if initial == Mode::Settings {
+                crate::taskbar::list_monitors()
+            } else {
+                Vec::new()
+            },
             modal: None,
             modal_subs: Vec::new(),
             focus,
@@ -814,6 +834,11 @@ impl Panel {
             _sub: Some(sub),
             _bounds_sub: Some(bounds_sub),
         }
+    }
+
+    #[cfg(windows)]
+    fn refresh_taskbar_monitors(&mut self) {
+        self.taskbar_monitors = crate::taskbar::list_monitors();
     }
 
     fn sync_system_appearance(&mut self, w: &Window) -> bool {
@@ -960,7 +985,11 @@ impl Panel {
                 }
             }
         }
-        self.popup = false;
+        self.popup = None;
+        #[cfg(windows)]
+        if self.settings_open {
+            self.refresh_taskbar_monitors();
+        }
         w.focus(&self.focus);
         self.dark_auto = dark_from_window(w);
         self.visible = true;

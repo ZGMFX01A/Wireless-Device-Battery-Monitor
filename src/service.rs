@@ -2424,6 +2424,7 @@ impl Service {
                         | Command::ToggleTaskbarDevice(_)
                         | Command::ClearTaskbarDevices
                         | Command::SetTaskbarPosition(_)
+                        | Command::SetTaskbarMonitor(_)
                         | Command::SetTaskbarLayout(_)
                         | Command::SetTaskbarBackdrop(_)
                         | Command::RecordStarPrompt(_)

@@ -44,6 +44,7 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
     UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
 };
+use windows_sys::core::BOOL;
 
 const CLASS: &str = "MouseBatteryTaskbarWidget";
 const HOST_CLASS: &str = "MouseBatteryTaskbarHost";
@@ -78,6 +79,7 @@ const CMD_BACKDROP: u32 = 1030;
 const CMD_CLEAR: u32 = 1040;
 const CMD_SETTINGS: u32 = 1041;
 const CMD_QUIT: u32 = 1042;
+const CMD_MONITOR_PRIMARY: u32 = 1100;
 
 /// 单个固定在任务栏展示的在线设备条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +99,7 @@ pub struct TaskbarItem {
 pub struct Content {
     pub items: Vec<TaskbarItem>,
     pub position: TaskbarPosition,
+    pub monitor: Option<String>,
     pub layout: TaskbarLayout,
     pub backdrop: bool,
     pub dark_taskbar: bool,
@@ -141,6 +144,7 @@ impl Content {
         Self {
             items,
             position: state.prefs.taskbar_position.clone(),
+            monitor: state.prefs.taskbar_monitor.clone(),
             layout: state.prefs.taskbar_layout.clone(),
             backdrop: state.prefs.taskbar_backdrop,
             dark_taskbar,
@@ -156,6 +160,7 @@ pub enum Action {
     OpenSettings,
     Refresh,
     SetPosition(TaskbarPosition),
+    SetMonitor(Option<String>),
     SetLayout(TaskbarLayout),
     SetBackdrop(bool),
     ClearPinned,
@@ -1021,22 +1026,29 @@ impl TaskbarWidget {
 
     pub fn update(&mut self, content: Content) {
         let should_show = !content.items.is_empty();
-        let update_plan = WIDGETS.with_borrow_mut(|all| {
+        let reason = WIDGETS.with_borrow_mut(|all| {
             let state = all.get_mut(&(self.hwnd as isize))?;
             if state.content == content {
-                return Some(None);
+                return None;
             }
-            let anchor_reset = state.content.position != content.position;
+            let reason = if state.content.monitor != content.monitor {
+                state.scanner.wake();
+                SyncReason::Reset
+            } else {
+                SyncReason::ContentChanged {
+                    anchor_reset: state.content.position != content.position,
+                }
+            };
             state.content = content;
             state.scanner.set_active(should_show);
-            Some(Some(anchor_reset))
+            Some(reason)
         });
-        let Some(Some(anchor_reset)) = update_plan else {
+        let Some(reason) = reason else {
             return;
         };
         unsafe {
             if should_show {
-                sync_widget(self.hwnd, SyncReason::ContentChanged { anchor_reset });
+                sync_widget(self.hwnd, reason);
                 SetTimer(self.hwnd, SYNC_TIMER, SYNC_INTERVAL_MS, None);
             } else {
                 KillTimer(self.hwnd, SYNC_TIMER);
@@ -1073,18 +1085,21 @@ fn widget_window(host: HWND) -> HWND {
     })
 }
 
-fn create_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
+fn create_widget_window(host: HWND, geometry: TaskbarGeometry) -> Result<HWND, String> {
+    // 在目标屏幕创建浮窗，首帧不必从主屏跨 DPI 移动。
+    let x = geometry.tb_rect.left.max(geometry.monitor_rect.left);
+    let y = geometry.tb_rect.top.max(geometry.monitor_rect.top);
     let window = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             wide(CLASS).as_ptr(),
             wide(CLASS).as_ptr(),
             WS_POPUP,
+            x,
+            y,
             0,
             0,
-            0,
-            0,
-            owner,
+            geometry.tb_hwnd,
             std::ptr::null_mut(),
             GetModuleHandleW(std::ptr::null()),
             host.cast(),
@@ -1097,14 +1112,14 @@ fn create_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
     }
 }
 
-fn ensure_widget_window(host: HWND, owner: HWND) -> Result<HWND, String> {
+fn ensure_widget_window(host: HWND, geometry: TaskbarGeometry) -> Result<HWND, String> {
     let existing = widget_window(host);
-    if !existing.is_null() && unsafe { GetWindow(existing, GW_OWNER) } == owner {
+    if !existing.is_null() && unsafe { GetWindow(existing, GW_OWNER) } == geometry.tb_hwnd {
         return Ok(existing);
     }
     // Owner 不存在或发生变化时直接以目标 Owner 新建窗口并销毁旧窗口，
     // 避免使用未文档化的 GWLP_HWNDPARENT 热切换顶级窗口跨进程 Owner。
-    let created = create_widget_window(host, owner)?;
+    let created = create_widget_window(host, geometry)?;
     WIDGETS.with_borrow_mut(|all| {
         if let Some(state) = all.get_mut(&(host as isize)) {
             state.window = created;
@@ -1185,54 +1200,216 @@ fn find_child_rect(parent: HWND, class_name: &str) -> Option<RECT> {
     }
 }
 
-fn query_taskbar_geometry() -> Option<TaskbarGeometry> {
+/// 显示器的保存标识、可读名称和当前任务栏状态。
+pub struct MonitorOption {
+    pub id: String,
+    pub label: String,
+    pub is_primary: bool,
+    pub has_taskbar: bool,
+}
+
+impl MonitorOption {
+    pub fn taskbar_label(&self, loc: Locale) -> String {
+        if self.is_primary {
+            label(loc, "settings.taskbar_monitor.now_primary").replace("{monitor}", &self.label)
+        } else if self.has_taskbar {
+            self.label.clone()
+        } else {
+            label(loc, "settings.taskbar_monitor.no_taskbar").replace("{monitor}", &self.label)
+        }
+    }
+}
+
+pub fn saved_monitor_label(monitors: &[MonitorOption], id: &str, loc: Locale) -> String {
+    monitors
+        .iter()
+        .find(|monitor| monitor.id == id)
+        .map(|monitor| monitor.taskbar_label(loc))
+        .unwrap_or_else(|| label(loc, "settings.taskbar_monitor.disconnected").to_owned())
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFOEXW> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    (unsafe { GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) } != 0).then_some(info)
+}
+
+fn display_device(info: &MONITORINFOEXW, flags: u32) -> DISPLAY_DEVICEW {
+    let mut device = DISPLAY_DEVICEW {
+        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut device, flags) };
+    device
+}
+
+fn display_string(buf: &[u16]) -> String {
+    String::from_utf16_lossy(buf.split(|&ch| ch == 0).next().unwrap_or_default())
+}
+
+fn monitor_id(info: &MONITORINFOEXW) -> String {
+    let id = display_string(&display_device(info, EDD_GET_DEVICE_INTERFACE_NAME).DeviceID);
+    if id.is_empty() {
+        display_string(&info.szDevice)
+    } else {
+        id
+    }
+}
+
+struct TaskbarWindow {
+    hwnd: HWND,
+    monitor: HMONITOR,
+    rect: RECT,
+    info: MONITORINFOEXW,
+}
+
+impl TaskbarWindow {
+    fn visible(hwnd: HWND) -> Option<Self> {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return None;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return None;
+            }
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let info = monitor_info(monitor)?;
+            let screen = info.monitorInfo.rcMonitor;
+            // 自动隐藏的任务栏滑出屏幕后，不再作为显示目标。
+            if rect.right.min(screen.right) - rect.left.max(screen.left) <= 8
+                || rect.bottom.min(screen.bottom) - rect.top.max(screen.top) <= 8
+            {
+                return None;
+            }
+            Some(Self {
+                hwnd,
+                monitor,
+                rect,
+                info,
+            })
+        }
+    }
+}
+
+fn primary_taskbar() -> Option<TaskbarWindow> {
+    TaskbarWindow::visible(unsafe { FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null()) })
+}
+
+fn secondary_taskbars() -> Vec<TaskbarWindow> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        if window_class_name(hwnd) == "Shell_SecondaryTrayWnd"
+            && let Some(taskbar) = TaskbarWindow::visible(hwnd)
+            && taskbar.info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY == 0
+        {
+            unsafe { &mut *(data as *mut Vec<TaskbarWindow>) }.push(taskbar);
+        }
+        1
+    }
+    let mut taskbars = Vec::new();
+    unsafe { EnumWindows(Some(collect), std::ptr::from_mut(&mut taskbars) as LPARAM) };
+    taskbars
+}
+
+pub fn list_monitors() -> Vec<MonitorOption> {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        if let Some(info) = monitor_info(monitor) {
+            unsafe { &mut *(data as *mut Vec<(HMONITOR, MONITORINFOEXW)>) }.push((monitor, info));
+        }
+        1
+    }
+    let mut monitors: Vec<(HMONITOR, MONITORINFOEXW)> = Vec::new();
     unsafe {
-        let tb = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
-        if tb.is_null() || IsWindowVisible(tb) == 0 {
-            return None;
-        }
-        let mut tb_rect = RECT::default();
-        if GetWindowRect(tb, &mut tb_rect) == 0 {
-            return None;
-        }
-        if tb_rect.right - tb_rect.left <= 4 || tb_rect.bottom - tb_rect.top <= 4 {
-            return None;
-        }
-        let mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(mon, &mut mi) == 0 {
-            return None;
-        }
-        // 任务栏自动隐藏时会滑出屏幕外；仅在与屏幕相交且高度合理时展示。
-        let mon_rect = mi.rcMonitor;
-        let visible_w =
-            (tb_rect.right.min(mon_rect.right) - tb_rect.left.max(mon_rect.left)).max(0);
-        let visible_h =
-            (tb_rect.bottom.min(mon_rect.bottom) - tb_rect.top.max(mon_rect.top)).max(0);
-        if visible_w <= 8 || visible_h <= 8 {
-            return None;
-        }
-        let (mut xdpi, mut ydpi) = (96u32, 96u32);
-        let dpi = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut xdpi, &mut ydpi) == 0 {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            std::ptr::from_mut(&mut monitors) as LPARAM,
+        );
+    }
+    monitors.sort_by_key(|(_, info)| {
+        let rect = info.monitorInfo.rcMonitor;
+        (
+            info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY == 0,
+            rect.left,
+            rect.top,
+        )
+    });
+    let primary = primary_taskbar();
+    let secondary = secondary_taskbars();
+    monitors
+        .into_iter()
+        .map(|(monitor, info)| {
+            let device = display_string(&info.szDevice);
+            let display = device.trim_start_matches(r"\\.\");
+            let name = display_string(&display_device(&info, 0).DeviceString);
+            let name = name.trim();
+            let is_primary = info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+            MonitorOption {
+                id: monitor_id(&info),
+                label: if name.is_empty() {
+                    display.to_owned()
+                } else {
+                    format!("{name} · {display}")
+                },
+                is_primary,
+                has_taskbar: if is_primary {
+                    primary.as_ref().is_some_and(|bar| bar.monitor == monitor)
+                } else {
+                    secondary.iter().any(|bar| bar.monitor == monitor)
+                },
+            }
+        })
+        .collect()
+}
+
+/// 仅从可见且有效的任务栏中选择，不修改保存的目标。
+fn select_taskbar<T>(
+    primary: Option<T>,
+    secondary: impl IntoIterator<Item = (String, T)>,
+    preferred_monitor: Option<&str>,
+) -> Option<T> {
+    preferred_monitor
+        .and_then(|target| {
+            secondary
+                .into_iter()
+                .find_map(|(id, bar)| (id == target).then_some(bar))
+        })
+        .or(primary)
+}
+
+fn query_taskbar_geometry(preferred_monitor: Option<&str>) -> Option<TaskbarGeometry> {
+    let secondary = preferred_monitor
+        .is_some()
+        .then(secondary_taskbars)
+        .into_iter()
+        .flatten()
+        .map(|bar| (monitor_id(&bar.info), bar));
+    let bar = select_taskbar(primary_taskbar(), secondary, preferred_monitor)?;
+    let (mut xdpi, mut ydpi) = (96u32, 96u32);
+    let dpi =
+        if unsafe { GetDpiForMonitor(bar.monitor, MDT_EFFECTIVE_DPI, &mut xdpi, &mut ydpi) } == 0 {
             xdpi.max(96)
         } else {
             96
         };
-        let notify_rect = find_child_rect(tb, "TrayNotifyWnd");
-        let start_rect = find_child_rect(tb, "Start")
-            .or_else(|| find_child_rect(tb, "Windows.UI.Core.CoreWindow"));
-        Some(TaskbarGeometry {
-            tb_hwnd: tb,
-            tb_rect,
-            monitor_rect: mon_rect,
-            notify_rect,
-            start_rect,
-            dpi,
-        })
-    }
+    let notify_rect = find_child_rect(bar.hwnd, "TrayNotifyWnd")
+        .or_else(|| find_child_rect(bar.hwnd, "ClockButton"));
+    let start_rect = find_child_rect(bar.hwnd, "Start")
+        .or_else(|| find_child_rect(bar.hwnd, "Windows.UI.Core.CoreWindow"));
+    Some(TaskbarGeometry {
+        tb_hwnd: bar.hwnd,
+        tb_rect: bar.rect,
+        monitor_rect: bar.info.monitorInfo.rcMonitor,
+        notify_rect,
+        start_rect,
+        dpi,
+    })
 }
 
 fn window_class_name(hwnd: HWND) -> String {
@@ -1693,7 +1870,11 @@ fn step_move_animation(hwnd: HWND) {
 }
 
 fn sync_widget(hwnd: HWND, reason: SyncReason) {
-    sync_widget_with_geometry(hwnd, reason, query_taskbar_geometry());
+    let monitor = WIDGETS.with_borrow(|all| {
+        all.get(&(hwnd as isize))
+            .and_then(|s| s.content.monitor.clone())
+    });
+    sync_widget_with_geometry(hwnd, reason, query_taskbar_geometry(monitor.as_deref()));
 }
 
 fn sync_widget_with_geometry(hwnd: HWND, reason: SyncReason, geometry: Option<TaskbarGeometry>) {
@@ -1762,7 +1943,7 @@ fn sync_widget_with_geometry(hwnd: HWND, reason: SyncReason, geometry: Option<Ta
         hide_widget(hwnd);
         return;
     };
-    let window = match ensure_widget_window(hwnd, geom.tb_hwnd) {
+    let window = match ensure_widget_window(hwnd, geom) {
         Ok(window) => window,
         Err(error) => {
             eprintln!("Unable to attach taskbar widget: {error}");
@@ -2642,6 +2823,8 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
     };
     tooltip.hide();
     let loc = content.locale;
+    let monitors = list_monitors();
+    let secondaries: Vec<_> = monitors.iter().filter(|m| !m.is_primary).collect();
     let window = widget_window(hwnd);
     unsafe {
         let menu = CreatePopupMenu();
@@ -2649,6 +2832,7 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
             return;
         }
         let pos_menu = CreatePopupMenu();
+        let monitor_menu = CreatePopupMenu();
         let layout_menu = CreatePopupMenu();
 
         append_menu_item(menu, CMD_OPEN, label(loc, "taskbar.menu.open"), false);
@@ -2678,6 +2862,40 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
                 MF_POPUP,
                 pos_menu as usize,
                 wide(label(loc, "taskbar.menu.position")).as_ptr(),
+            );
+        }
+
+        if !monitor_menu.is_null() {
+            append_menu_item(
+                monitor_menu,
+                CMD_MONITOR_PRIMARY,
+                label(loc, "settings.taskbar_monitor.primary"),
+                content.monitor.is_none(),
+            );
+            for (i, monitor) in secondaries.iter().enumerate() {
+                append_menu_item(
+                    monitor_menu,
+                    CMD_MONITOR_PRIMARY + 1 + i as u32,
+                    &monitor.taskbar_label(loc).replace('&', "&&"),
+                    content.monitor.as_ref() == Some(&monitor.id),
+                );
+            }
+            if let Some(id) = &content.monitor
+                && !secondaries.iter().any(|monitor| monitor.id == *id)
+            {
+                let status = saved_monitor_label(&monitors, id, loc).replace('&', "&&");
+                AppendMenuW(
+                    monitor_menu,
+                    MF_STRING | MF_CHECKED | MF_GRAYED,
+                    0,
+                    wide(&status).as_ptr(),
+                );
+            }
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                monitor_menu as usize,
+                wide(label(loc, "taskbar.menu.monitor")).as_ptr(),
             );
         }
 
@@ -2751,6 +2969,11 @@ fn show_context_menu(hwnd: HWND, cursor: POINT) {
             CMD_REFRESH => emit(hwnd, Action::Refresh),
             CMD_POS_TRAY_LEFT => emit(hwnd, Action::SetPosition(TaskbarPosition::TrayLeft)),
             CMD_POS_TASKBAR_LEFT => emit(hwnd, Action::SetPosition(TaskbarPosition::TaskbarLeft)),
+            CMD_MONITOR_PRIMARY => emit(hwnd, Action::SetMonitor(None)),
+            id if id > CMD_MONITOR_PRIMARY => {
+                let monitor = secondaries[(id - CMD_MONITOR_PRIMARY - 1) as usize];
+                emit(hwnd, Action::SetMonitor(Some(monitor.id.clone())));
+            }
             CMD_LAYOUT_STACKED => emit(hwnd, Action::SetLayout(TaskbarLayout::Stacked)),
             CMD_LAYOUT_INLINE => emit(hwnd, Action::SetLayout(TaskbarLayout::Inline)),
             CMD_BACKDROP => emit(hwnd, Action::SetBackdrop(!content.backdrop)),
@@ -2935,6 +3158,10 @@ mod tests {
 
     impl NativeWindow {
         fn new() -> Self {
+            Self::at(-20000, 100, 40)
+        }
+
+        fn at(left: i32, width: i32, height: i32) -> Self {
             unsafe {
                 let class = wide("MouseBatteryTaskbarRegression");
                 let instance = GetModuleHandleW(std::ptr::null());
@@ -2945,16 +3172,16 @@ mod tests {
                     ..Default::default()
                 };
                 assert!(RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
-                // Native Z-order regression windows stay outside the user's desktop.
+                // 原生回归窗口始终位于桌面可见区域之外。
                 let hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                     class.as_ptr(),
                     class.as_ptr(),
                     WS_POPUP,
+                    left,
                     -20000,
-                    -20000,
-                    100,
-                    40,
+                    width,
+                    height,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     instance,
@@ -3058,16 +3285,145 @@ mod tests {
     }
 
     #[test]
-    fn owned_widget_recreates_after_taskbar_destruction_with_content_and_actions() {
+    fn taskbar_selection_follows_id_across_missing_taskbars_and_order_changes() {
+        assert_eq!(
+            select_taskbar(Some(1), [("target".into(), 2)], None),
+            Some(1)
+        );
+        assert_eq!(
+            select_taskbar(
+                Some(1),
+                [("other".into(), 3), ("target".into(), 2)],
+                Some("target")
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            select_taskbar(Some(1), [("other".into(), 3)], Some("target")),
+            Some(1)
+        );
+        // 副屏在线但没有可见任务栏时，也不进入候选集合。
+        assert_eq!(select_taskbar(Some(1), [], Some("target")), Some(1));
+        assert_eq!(
+            select_taskbar(
+                Some(1),
+                [("target".into(), 4), ("other".into(), 3)],
+                Some("target")
+            ),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn saved_monitor_label_distinguishes_missing_taskbar_disconnection_and_primary() {
+        let mut monitors = [MonitorOption {
+            id: "secondary".into(),
+            label: "Test Display".into(),
+            is_primary: false,
+            has_taskbar: false,
+        }];
+        assert_eq!(
+            saved_monitor_label(&monitors, "secondary", Locale::Zh),
+            "Test Display（无可用任务栏，暂用主屏）"
+        );
+        assert_eq!(
+            saved_monitor_label(&monitors, "other", Locale::Zh),
+            "副屏已断开 · 暂用主屏"
+        );
+        monitors[0].is_primary = true;
+        monitors[0].has_taskbar = true;
+        assert_eq!(
+            saved_monitor_label(&monitors, "secondary", Locale::Zh),
+            "Test Display（当前为主屏）"
+        );
+    }
+
+    fn sync_offscreen_monitor(
+        widget: &TaskbarWidget,
+        reason: SyncReason,
+        primary: TaskbarGeometry,
+        secondary: Option<TaskbarGeometry>,
+    ) {
+        let monitor =
+            WIDGETS.with_borrow(|all| all[&(widget.hwnd as isize)].content.monitor.clone());
+        let geometry = select_taskbar(
+            Some(primary),
+            secondary.map(|geometry| ("secondary".into(), geometry)),
+            monitor.as_deref(),
+        );
+        sync_widget_with_geometry(widget.hwnd, reason, geometry);
+    }
+
+    #[test]
+    fn switching_monitor_resets_owner_and_renders_at_target_dpi() {
+        let (_tooltip, mut widget, mut content) = native_widget(|_| {});
+        let primary = NativeWindow::new();
+        let secondary = NativeWindow::at(-20500, 180, 60);
+        primary.raise();
+        secondary.raise();
+        let primary = offscreen_geometry(primary.0);
+        let secondary = TaskbarGeometry {
+            dpi: 144,
+            ..offscreen_geometry(secondary.0)
+        };
+        sync_offscreen_monitor(&widget, SyncReason::Reset, primary, Some(secondary));
+        let old_window = widget_window(widget.hwnd);
+        assert_eq!(unsafe { GetWindow(old_window, GW_OWNER) }, primary.tb_hwnd);
+        let mut old_rect = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(old_window, &mut old_rect) }, 0);
+
+        // 暂缓同步，把更新产生的真实 Reset 请求交给离屏几何，而不是 Explorer。
+        WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            state.menu_open = true;
+            state.scanner.shared.0.lock().unwrap().wake = false;
+        });
+        content.monitor = Some("secondary".into());
+        widget.update(content);
+        let reason = WIDGETS.with_borrow_mut(|all| {
+            let state = all.get_mut(&(widget.hwnd as isize)).unwrap();
+            assert!(state.scanner.shared.0.lock().unwrap().wake);
+            state.menu_open = false;
+            state.deferred_sync.take().unwrap()
+        });
+        assert_eq!(reason, SyncReason::Reset);
+        sync_offscreen_monitor(&widget, reason, primary, Some(secondary));
+
+        let window = widget_window(widget.hwnd);
+        assert_eq!(unsafe { IsWindow(old_window) }, 0);
+        assert_eq!(unsafe { GetWindow(window, GW_OWNER) }, secondary.tb_hwnd);
+        let mut rect = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(window, &mut rect) }, 0);
+        assert!(rect.right - rect.left > old_rect.right - old_rect.left);
+        assert!(rect.bottom - rect.top > old_rect.bottom - old_rect.top);
+        assert!(rect.left >= secondary.tb_rect.left && rect.right <= secondary.tb_rect.right);
+        assert!(rect.top >= secondary.tb_rect.top && rect.bottom <= secondary.tb_rect.bottom);
+        WIDGETS.with_borrow(|all| {
+            let state = &all[&(widget.hwnd as isize)];
+            assert_eq!(state.dpi, 144);
+            assert!(state.surface_committed);
+        });
+    }
+
+    #[test]
+    fn owned_widget_falls_back_and_restores_after_secondary_taskbar_destruction() {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let received = actions.clone();
-        let (_tooltip, mut widget, content) =
+        let (_tooltip, mut widget, mut content) =
             native_widget(move |action| received.borrow_mut().push(action));
-        let taskbar = NativeWindow::new();
+        content.monitor = Some("secondary".into());
+        WIDGETS.with_borrow_mut(|all| {
+            all.get_mut(&(widget.hwnd as isize)).unwrap().content = content.clone();
+        });
+        let primary = NativeWindow::new();
+        primary.raise();
+        let primary_geometry = offscreen_geometry(primary.0);
+        let taskbar = NativeWindow::at(-20500, 180, 60);
         taskbar.raise();
-        sync_widget_with_geometry(
-            widget.hwnd,
+        sync_offscreen_monitor(
+            &widget,
             SyncReason::Reset,
+            primary_geometry,
             Some(offscreen_geometry(taskbar.0)),
         );
         let window = widget_window(widget.hwnd);
@@ -3094,16 +3450,24 @@ mod tests {
             assert!(!state.surface_committed);
         });
 
-        let replacement = NativeWindow::new();
+        sync_offscreen_monitor(&widget, SyncReason::Reset, primary_geometry, None);
+        let fallback = widget_window(widget.hwnd);
+        assert_eq!(unsafe { GetWindow(fallback, GW_OWNER) }, primary.0);
+        assert_ne!(unsafe { IsWindowVisible(fallback) }, 0);
+        WIDGETS.with_borrow(|all| assert_eq!(all[&(widget.hwnd as isize)].content, content));
+
+        let replacement = NativeWindow::at(-20500, 180, 60);
         replacement.raise();
-        sync_widget_with_geometry(
-            widget.hwnd,
-            SyncReason::Reset,
+        sync_offscreen_monitor(
+            &widget,
+            SyncReason::Poll,
+            primary_geometry,
             Some(offscreen_geometry(replacement.0)),
         );
         let recreated = widget_window(widget.hwnd);
         assert_ne!(unsafe { IsWindow(recreated) }, 0);
         assert_eq!(unsafe { GetWindow(recreated, GW_OWNER) }, replacement.0);
+        assert_eq!(unsafe { IsWindow(fallback) }, 0);
         assert_ne!(unsafe { IsWindowVisible(recreated) }, 0);
         assert!(WIDGETS.with_borrow(|all| all[&(widget.hwnd as isize)].surface_committed));
         unsafe { SendMessageW(recreated, WM_LBUTTONUP, 0, 0) };
@@ -3472,6 +3836,7 @@ mod tests {
         let base = Content {
             items: items.clone(),
             position: TaskbarPosition::TrayLeft,
+            monitor: None,
             layout: TaskbarLayout::Stacked,
             backdrop: false,
             dark_taskbar: true,
@@ -3554,6 +3919,7 @@ mod tests {
                         },
                     ],
                     position: TaskbarPosition::TrayLeft,
+                    monitor: None,
                     layout: layout.clone(),
                     backdrop: false,
                     dark_taskbar: true,

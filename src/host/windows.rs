@@ -611,6 +611,9 @@ pub fn run(demo: bool) -> Result<(), AppError> {
             crate::taskbar::Action::SetPosition(pos) => {
                 tb_bus.post(Msg::Action(Command::SetTaskbarPosition(pos)))
             }
+            crate::taskbar::Action::SetMonitor(monitor) => {
+                tb_bus.post(Msg::Action(Command::SetTaskbarMonitor(monitor)))
+            }
             crate::taskbar::Action::SetLayout(layout) => {
                 tb_bus.post(Msg::Action(Command::SetTaskbarLayout(layout)))
             }
