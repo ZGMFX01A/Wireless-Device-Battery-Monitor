@@ -7,6 +7,7 @@
 mod apple_mobile;
 mod device_display;
 mod entry;
+mod history;
 mod host;
 #[cfg(any(windows, target_os = "macos"))]
 mod icon;

@@ -188,6 +188,8 @@ pub struct Prefs {
     #[serde(default)]
     pub probe_unknown_devices: bool,
     pub auto_update: bool,
+    pub record_history: bool,
+    pub history_days: u8,
     /// Empty means GitHub/system proxy only; defaults provide an automatic fallback.
     pub update_mirrors: Vec<String>,
     pub low: u8,
@@ -247,6 +249,8 @@ impl Default for Prefs {
             engine_mode: EngineMode::default(),
             probe_unknown_devices: false,
             auto_update: false,
+            record_history: false,
+            history_days: 7,
             update_mirrors: vec![crate::update::DEFAULT_MIRROR.into()],
             low: 20,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
@@ -746,6 +750,9 @@ impl Prefs {
             Ok(b) => {
                 let mut v: Self =
                     serde_json::from_slice(&b).map_err(|e| format!("Invalid preferences: {e}"))?;
+                if !(1..=7).contains(&v.history_days) {
+                    v.history_days = 7;
+                }
                 if !RESCAN_INTERVALS.contains(&v.rescan_interval_secs) {
                     v.rescan_interval_secs = DEFAULT_RESCAN_INTERVAL_SECS;
                 }
@@ -979,33 +986,72 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_release_notes: Option<InstalledReleaseNotes>,
 }
+/// Persist generated names as localization inputs. Literal strings also cover
+/// older history records, which cannot distinguish aliases from generic names.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DeviceLabel {
+    Literal(String),
+    Generic {
+        generic: battery_protocol::GenericName,
+        identity: Option<(ConnectionKind, DeviceCategory)>,
+        previous: usize,
+    },
+}
+impl DeviceLabel {
+    pub fn display(&self, locale: crate::view::strings::Locale) -> String {
+        match self {
+            Self::Literal(name) => name.clone(),
+            Self::Generic {
+                generic,
+                identity,
+                previous,
+            } => {
+                let name = crate::device_display::generic_display_name(generic, *identity, locale);
+                if *previous == 0 {
+                    name
+                } else {
+                    format!("{name} {}", previous + 1)
+                }
+            }
+        }
+    }
+}
+
 impl State {
-    fn numbered_generic_name<'a>(
+    fn device_label<'a>(
         &self,
         device: &Descriptor,
         peers: impl Iterator<Item = &'a Descriptor>,
-    ) -> String {
-        let name = self.prefs.name(device);
-        if self.prefs.engine_mode != EngineMode::Compatible || !self.prefs.uses_generic_name(device)
-        {
-            return name;
-        }
-        let previous = peers
-            .filter(|other| {
-                other.id < device.id
-                    && self.prefs.uses_generic_name(other)
-                    && self.prefs.name(other) == name
-            })
-            .count();
-        if previous == 0 {
-            name
+    ) -> DeviceLabel {
+        let Some(generic) = device
+            .generic_name
+            .as_ref()
+            .filter(|_| self.prefs.uses_generic_name(device))
+        else {
+            return DeviceLabel::Literal(self.prefs.name(device));
+        };
+        let previous = if self.prefs.engine_mode == EngineMode::Compatible {
+            let name = self.prefs.name(device);
+            peers
+                .filter(|other| {
+                    other.id < device.id
+                        && self.prefs.uses_generic_name(other)
+                        && self.prefs.name(other) == name
+                })
+                .count()
         } else {
-            format!("{name} {}", previous + 1)
+            0
+        };
+        DeviceLabel::Generic {
+            generic: generic.clone(),
+            identity: device.identity.as_ref().map(|i| (i.connection, i.category)),
+            previous,
         }
     }
     /// 以稳定设备 ID 为序，为重名的通用名称添加编号。
-    pub fn row_name(&self, row: &Row) -> String {
-        self.numbered_generic_name(
+    pub fn row_label(&self, row: &Row) -> DeviceLabel {
+        self.device_label(
             &row.device,
             self.rows
                 .iter()
@@ -1013,14 +1059,19 @@ impl State {
                 .filter(|other| self.prefs.bound(other)),
         )
     }
+    pub fn row_name(&self, row: &Row) -> String {
+        self.row_label(row)
+            .display(crate::view::locale(&self.prefs))
+    }
     /// 在绑定弹窗中按同品类候选稳定编号，区分重名的通用设备。
     pub fn candidate_name(&self, device: &Descriptor) -> String {
-        self.numbered_generic_name(
+        self.device_label(
             device,
             self.candidates
                 .iter()
                 .filter(|other| other.kind == device.kind),
         )
+        .display(crate::view::locale(&self.prefs))
     }
 
     /// Reconcile against the latest preferences, not a worker's pre-I/O snapshot.
@@ -1208,14 +1259,26 @@ impl State {
             demo: true,
             ..Default::default()
         };
-        for (name, kind, pct, charge) in [
-            ("演示鼠标", Kind::Mouse, 72, Charge::Discharging),
-            ("演示键盘", Kind::Keyboard, 35, Charge::Charging),
+        for (id, key, kind, pct, charge) in [
+            (
+                "demo:mouse",
+                "demo.mouse",
+                Kind::Mouse,
+                72,
+                Charge::Discharging,
+            ),
+            (
+                "demo:keyboard",
+                "demo.keyboard",
+                Kind::Keyboard,
+                35,
+                Charge::Charging,
+            ),
         ] {
             s.rows.push(Row {
                 device: Descriptor {
-                    id: name.into(),
-                    name: name.into(),
+                    id: id.into(),
+                    name: crate::view::strings::label(crate::view::locale(&s.prefs), key).into(),
                     kind,
                     legacy_ids: Vec::new(),
                     identity: None,
@@ -1293,6 +1356,8 @@ pub enum Command {
     QuitGui,
     Autostart,
     AutoUpdate,
+    RecordHistory(bool),
+    HistoryDays(u8),
     CheckUpdate,
     DownloadUpdate,
     CancelUpdate,
@@ -1347,6 +1412,8 @@ impl Prefs {
                 self.rescan_interval_secs = *v
             }
             Command::SetStyle(v) => self.style = v.clone(),
+            Command::HistoryDays(days @ 1..=7) => self.history_days = *days,
+            Command::RecordHistory(on) => self.record_history = *on,
             Command::AutoUpdate => self.auto_update = !self.auto_update,
             Command::Glass(x) => self.glass = (self.glass as i16 + *x as i16).clamp(0, 100) as u8,
             Command::Low => {

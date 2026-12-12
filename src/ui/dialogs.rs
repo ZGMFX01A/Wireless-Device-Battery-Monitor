@@ -727,6 +727,38 @@ impl Panel {
                     ),
                 );
             }
+            Dialog::History(chart) => {
+                title = self.t("history.title").into();
+                width = 520.;
+                let done = close(self.t("history.close"));
+                body = body.child(self.history_body(&chart, k, cx));
+                let on = self.state.prefs.record_history;
+                let days = self.state.prefs.history_days;
+                footer = footer
+                    .items_center()
+                    .child(
+                        row()
+                            .flex_1()
+                            .gap(px(8.))
+                            .child(self.switch(
+                                "record-history",
+                                on,
+                                Some(Command::RecordHistory(!on)),
+                                k,
+                                cx,
+                            ))
+                            .child(txt(self.t("history.record"), 12., k.sub()).whitespace_normal()),
+                    )
+                    .child(self.step(
+                        "history-days",
+                        format!("{} {}", days, self.t("history.days")),
+                        (days > 1).then(|| Command::HistoryDays(days - 1)),
+                        (days < 7).then(|| Command::HistoryDays(days + 1)),
+                        k,
+                        cx,
+                    ))
+                    .child(done);
+            }
             Dialog::Update => {
                 width = 340.;
                 let st = &self.state.update;

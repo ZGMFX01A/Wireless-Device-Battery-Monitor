@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 ZGMFX01A
+// SPDX-License-Identifier: LicenseRef-Wireless-Device-Battery-Monitor
+// See LICENSE in the repository root for the full terms.
+
 use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
 pub struct Icons;
@@ -14,6 +18,7 @@ impl AssetSource for Icons {
             "gamepad" => include_bytes!("../../assets/gamepad.svg"),
             "bluetooth" => include_bytes!("../../assets/bluetooth.svg"),
             "receiver24g" => include_bytes!("../../assets/receiver24g.svg"),
+            "history" => include_bytes!("../../assets/history.svg"),
             "update" => include_bytes!("../../assets/update.svg"),
             "empty" => include_bytes!("../../assets/empty.svg"),
             "edit" => include_bytes!("../../assets/edit.svg"),
@@ -33,6 +38,7 @@ impl AssetSource for Icons {
             "gamepad".into(),
             "bluetooth".into(),
             "receiver24g".into(),
+            "history".into(),
             "update".into(),
             "empty".into(),
             "edit".into(),

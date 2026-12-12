@@ -241,25 +241,46 @@ pub fn connection_label(device: &Descriptor, locale: Locale) -> Option<&'static 
 /// Exact model names, system-provided names, and user aliases remain unchanged.
 pub fn display_name(device: &Descriptor, locale: Locale) -> String {
     match &device.generic_name {
-        None => device.name.clone(),
-        Some(GenericName::UnknownDevice) => unknown_device_name(device, locale),
-        Some(GenericName::Receiver24g { brand, channel }) => {
+        None => match device.id.as_str() {
+            "demo:mouse" => label(locale, "demo.mouse").into(),
+            "demo:keyboard" => label(locale, "demo.keyboard").into(),
+            _ => device.name.clone(),
+        },
+        Some(generic) => generic_display_name(
+            generic,
+            device.identity.as_ref().map(|i| (i.connection, i.category)),
+            locale,
+        ),
+    }
+}
+
+pub fn generic_display_name(
+    generic: &GenericName,
+    identity: Option<(ConnectionKind, DeviceCategory)>,
+    locale: Locale,
+) -> String {
+    match generic {
+        GenericName::UnknownDevice => unknown_device_name(identity, locale),
+        GenericName::Receiver24g { brand, channel } => {
             receiver_name(locale, brand.as_deref(), *channel)
         }
     }
 }
 
-fn unknown_device_name(device: &Descriptor, locale: Locale) -> String {
-    let Some(identity) = &device.identity else {
+fn unknown_device_name(
+    identity: Option<(ConnectionKind, DeviceCategory)>,
+    locale: Locale,
+) -> String {
+    let Some((connection, category)) = identity else {
         return label(locale, "display.device.unknown").into();
     };
-    match identity.connection {
-        ConnectionKind::Rf24 => receiver_name(locale, None, Some(identity.category)),
-        ConnectionKind::Bluetooth => category_icon(identity.category).map_or_else(
+    match connection {
+        ConnectionKind::Rf24 => receiver_name(locale, None, Some(category)),
+        ConnectionKind::Bluetooth => category_icon(category).map_or_else(
             || label(locale, "display.device.bluetooth").into(),
             |icon| icon_accessible_name(locale, icon).into(),
         ),
-        ConnectionKind::Usb | ConnectionKind::Unknown => category_icon(identity.category)
+        ConnectionKind::Usb | ConnectionKind::Unknown => category_icon(category)
             .map_or_else(
                 || label(locale, "display.device.unknown").into(),
                 |icon| icon_accessible_name(locale, icon).into(),

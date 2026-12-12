@@ -1067,6 +1067,10 @@ impl Panel {
     }
 
     fn accept(&mut self, mut st: State, cx: &mut Context<Self>) {
+        if let Some(Dialog::History(chart)) = &mut self.modal {
+            chart.observe(&st);
+            cx.notify();
+        }
         let completed = self
             .manual
             .is_some_and(|(id, _)| st.manual.id == id && st.manual.completed());
@@ -1160,6 +1164,8 @@ mod dialogs;
 mod material;
 #[path = "ui/panels.rs"]
 mod panels;
+#[path = "ui/history.rs"]
+mod history;
 #[path = "ui/skin.rs"]
 pub(crate) mod skin;
 #[cfg_attr(
@@ -1205,6 +1211,7 @@ enum Dialog {
     SuggestCompatibleMode,
     ConfirmUnknownProbe,
     Update,
+    History(history::Chart),
     WhatsNew,
     SupportStar,
 }

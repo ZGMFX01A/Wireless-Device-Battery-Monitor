@@ -1016,6 +1016,7 @@ fn run(
     wake: Arc<dyn Fn() + Send + Sync>,
     mut prior_exact: Vec<Target>,
 ) -> Vec<Target> {
+    let mut history = crate::history::Recorder::default();
     let (_apartment, bluetooth_initialization_error) = if bt {
         match bluetooth::Apartment::enter() {
             Ok(a) => (Some(a), None),
@@ -1916,7 +1917,12 @@ fn run(
                 }
                 defer_scan_wake = false;
             }
+            let batch = history.collect(&st, bt);
+            let days = st.prefs.history_days;
             drop(st);
+            if let Err(error) = history.save(batch, bt, stamp(), days) {
+                eprintln!("Battery history: {error}");
+            }
             if !defer_scan_wake {
                 wake();
             }

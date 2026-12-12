@@ -780,7 +780,7 @@ impl Panel {
         }
         seg
     }
-    fn step(
+    pub(super) fn step(
         &self,
         id: &str,
         value: String,
@@ -818,7 +818,7 @@ impl Panel {
             )
             .child(b("plus", "+", plus))
     }
-    fn switch(
+    pub(super) fn switch(
         &self,
         id: &'static str,
         on: bool,
@@ -898,6 +898,7 @@ impl Panel {
         );
         if self.popup == Some(popup) {
             let mut items = col()
+                .max_w(px(300.))
                 .min_w(px(122.))
                 .p(px(3.))
                 .rounded(px(8.))
@@ -908,11 +909,11 @@ impl Panel {
             for (i, (name, command, selected)) in options.into_iter().enumerate() {
                 items = items.child(
                     action(format!("{id}-opt-{i}"))
-                        .h(px(26.))
+                        .min_h(px(26.))
+                        .py(px(4.))
                         .px(px(8.))
-                        .whitespace_nowrap()
                         .when(selected, |e| e.bg(k.selected()))
-                        .child(txt(name, 12., k.text()))
+                        .child(txt(name, 12., k.text()).min_w_0().whitespace_normal())
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.popup = None;
                             cx.stop_propagation();
@@ -1159,7 +1160,7 @@ impl Panel {
                 ),
             ),
         );
-        for (key, on, cmd) in [
+        let toggles = [
             ("auto_refresh", self.live, None),
             ("auto_update", p.auto_update, Some(Command::AutoUpdate)),
             (
@@ -1170,8 +1171,31 @@ impl Panel {
                 )),
             ),
             ("autostart", self.state.autostart, Some(Command::Autostart)),
-        ] {
-            group = group.child(self.group(key, k, false, self.switch(key, on, cmd, k, cx)))
+        ];
+        for pair in toggles.chunks(2) {
+            group = group.child(div().flex().w_full().gap(px(10.)).children(pair.iter().map(
+                |&(key, on, ref cmd)| {
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(52.))
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(k.line())
+                        .bg(k.grad(false))
+                        .child(
+                            txt(self.t(&format!("settings.{key}.title")), 13., k.text())
+                                .font_weight(FontWeight::MEDIUM)
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal(),
+                        )
+                        .child(self.switch(key, on, cmd.clone(), k, cx))
+                },
+            )));
         }
         group = group.child(
             self.group(
@@ -1298,10 +1322,15 @@ impl Panel {
                 ),
             ));
         }
+        let button_padding = if locale(p) == strings::Locale::Ru {
+            8.
+        } else {
+            16.
+        };
         let check = action("updates")
             .gap(px(6.))
             .h(px(34.))
-            .px(px(16.))
+            .px(px(button_padding))
             .bg(k.grad(false))
             .rounded(px(8.))
             .border_1()
@@ -1333,6 +1362,20 @@ impl Panel {
                     .mt(px(14.))
                     .gap(px(8.))
                     .child(check)
+                    .child(
+                        action("history")
+                            .gap(px(6.))
+                            .h(px(34.))
+                            .px(px(button_padding))
+                            .rounded(px(8.))
+                            .bg(k.grad(false))
+                            .border_1()
+                            .border_color(k.line())
+                            .hover(move |d| d.bg(k.selected()))
+                            .child(icon("history", 14., k.sub()))
+                            .child(txt(self.t("history.title"), 12., k.sub()))
+                            .on_click(cx.listener(|s, _, _, cx| s.open_history(cx))),
+                    )
                     .when(p.unknown_probe_enabled(), |r| {
                         r.child(
                             action("copy-probe-diagnostics")
