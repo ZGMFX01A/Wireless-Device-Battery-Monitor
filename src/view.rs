@@ -1160,12 +1160,12 @@ impl Panel {
 mod assets;
 #[path = "ui/dialogs.rs"]
 mod dialogs;
+#[path = "ui/history.rs"]
+mod history;
 #[path = "ui/material.rs"]
 mod material;
 #[path = "ui/panels.rs"]
 mod panels;
-#[path = "ui/history.rs"]
-mod history;
 #[path = "ui/skin.rs"]
 pub(crate) mod skin;
 #[cfg_attr(

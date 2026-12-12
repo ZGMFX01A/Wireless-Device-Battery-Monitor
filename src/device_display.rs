@@ -280,11 +280,10 @@ fn unknown_device_name(
             || label(locale, "display.device.bluetooth").into(),
             |icon| icon_accessible_name(locale, icon).into(),
         ),
-        ConnectionKind::Usb | ConnectionKind::Unknown => category_icon(category)
-            .map_or_else(
-                || label(locale, "display.device.unknown").into(),
-                |icon| icon_accessible_name(locale, icon).into(),
-            ),
+        ConnectionKind::Usb | ConnectionKind::Unknown => category_icon(category).map_or_else(
+            || label(locale, "display.device.unknown").into(),
+            |icon| icon_accessible_name(locale, icon).into(),
+        ),
     }
 }
 
