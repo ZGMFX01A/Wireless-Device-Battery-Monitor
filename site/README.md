@@ -21,7 +21,7 @@ python -m http.server 8765 --directory site
 - Windows：`WirelessDeviceBatteryMonitor-vX.Y.Z.exe`
 - macOS：`WirelessDeviceBatteryMonitor-macOS-vX.Y.Z.dmg`
 
-断网、限流、超时或某一平台附件尚未发布时，该入口仍指向 Releases；不会猜测一个不存在的下载地址。
+某平台附件尚未就绪时，从最近 20 个发布记录中选择该平台已有附件的最新正式版，并在按钮上标出版本号。断网、限流、超时或未找到可用附件时保留 Releases 列表入口。
 
 ## 修改内容
 
@@ -29,6 +29,7 @@ python -m http.server 8765 --directory site
 - `css/style.css`：根级主题变量、桌面模拟、卡片与响应式布局。`prefers-reduced-motion` 下关闭滚动、呼吸、数字及过渡动效。
 - `js/i18n.js`：三语页面文案；`js/app-strings.js`：选取自 `src/ui/strings.rs` 的程序原文，顺序为中文、英文、俄文。
 - `js/main.js`：共用的设备模拟状态、Windows / macOS 桌面切换、主题、语言、截图、搜索及下载。切换平台保留电量、充电、离线、固定与图标样式；平台专属排列独立保存于本次演示。模拟不访问硬件。
+- `#history`：按设备及 6 小时、24 小时、7 天切换的电量曲线示例，使用独立演示数据，不读取设备或写入历史记录。
 - `js/devices.js`：精选设备/协议分组，`categories` 可包含多种类别，`pending` 表示协议已接入但仍待实机确认。默认显示六组，搜索时显示全部匹配项。分组数不是支持型号总数。
 - `assets/`：站点内实际引用的自包含资源；截图来自应用仓库。目前只展示 Windows 实机图；俄文暂无素材，使用英文图并在页面注明。
 
@@ -63,6 +64,6 @@ node --test tests/site-icons.test.cjs
 - `src/update.rs`、`src/update/network.rs`、`src/swap.rs`：续传、SHA-256、Ed25519 与替换恢复。
 - 核心仓库 `src/catalog.rs`、`src/catalog/{identity,peripherals,rog,eightbitdo}.rs` 与 `src/hid/{audio,audio_ext,compx,gamepad,eightbitdo,lamzu,scyrox,steelseries,corsair,keychron_via,turtle_beach,hecate}.rs`：代表型号、协议和连接路线。
 - 核心仓库 `src/bluetooth.rs`、`src/xinput.rs`：BLE/HFP 与 XInput 分档电量（5/25/60/100%）。8BitDo R8 只有在线读取，未列入支持电量的代表型号。
-- 核心仓库 `ADAPTER_COMPATIBILITY.md`：Sony INZONE Buds、AJAZZ、Red Square Kiro 等当前实机验证边界。
+- 核心仓库 `ADAPTER_COMPATIBILITY.md`：Bloody R90 Plus、VGN Dragonfly F2 Pro Max、雷柏 MT760、LAMZU Atlantis、Sony INZONE Buds、AJAZZ、Red Square Kiro 等当前实机验证边界。
 - `docs/device-support.md` 与 `.github/ISSUE_TEMPLATE/device-support.*.yml`：适配前实测要求及语言对应申请表。
 - `LICENSE`：仅供个人学习与非商业使用；不标为 MIT、Apache 或无限制商用开源。

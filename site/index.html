@@ -149,11 +149,11 @@ See LICENSE in the repository root for the full terms. -->
         <h1 class="hero-title reveal"><span data-i18n="hero.title.line1">外设电量，</span><br><span data-i18n="hero.title.line2">一眼就有数。</span></h1>
         <p class="hero-sub reveal" data-i18n="hero.sub">鼠标、键盘、耳机与手柄。在 Windows 任务栏或 macOS 菜单栏查看受支持设备的电量。</p>
         <div class="hero-cta reveal">
-          <a class="btn btn-primary" data-download="windows" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-primary" data-download="windows" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases" target="_blank" rel="noopener noreferrer">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3 5.5l7.4-1v7H3v-6zm0 13l7.4 1v-7H3v6zm8.3 1.1L21 21v-8.4h-9.7v7zm0-15.2v7.1H21V3l-9.7 1.4z"/></svg>
             <span data-i18n="hero.download">下载 Windows 版</span>
           </a>
-          <a class="btn btn-ghost" data-download="macos" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases/latest" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-ghost" data-download="macos" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/releases" target="_blank" rel="noopener noreferrer">
             <span data-i18n="hero.download.mac">下载 macOS 版</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor" target="_blank" rel="noopener noreferrer">
@@ -381,6 +381,36 @@ See LICENSE in the repository root for the full terms. -->
         </header>
 
         <div class="bento">
+          <article class="card reveal b-history" id="history">
+            <div class="card-copy">
+              <h3 data-i18n="history.title">电量历史</h3>
+              <p data-i18n="history.body">昨晚掉了多少电？键盘几点开始充电？在设置底部打开「电量历史」，点设备名看单条曲线，或选择全部设备一起对比。</p>
+              <p data-i18n="history.note">默认不记录。开启后仅在本机保存 1–7 天，断连处留空。</p>
+            </div>
+            <div class="history-preview">
+              <div class="history-tools">
+                <span data-i18n="history.demo">示例数据</span>
+                <div class="seg" id="history-period">
+                  <button class="seg-item" data-hours="6" data-i18n="history.6">6 小时</button>
+                  <button class="seg-item" data-hours="24" data-i18n="history.24">24 小时</button>
+                  <button class="seg-item" data-hours="168" data-i18n="history.168">7 天</button>
+                </div>
+              </div>
+              <div id="history-devices">
+                <button data-series="all" data-i18n="history.all">全部设备</button>
+                <button data-series="mouse">G PRO X SUPERLIGHT · 72%</button>
+                <button data-series="keyboard">ROG Azoth · 35%</button>
+              </div>
+              <div class="history-plot">
+                <div class="history-scale" aria-hidden="true"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div>
+                <svg viewBox="0 0 560 160" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M0 0H560M0 40H560M0 80H560M0 120H560M0 160H560" stroke="var(--line)"/>
+                  <path data-line="mouse"/><path data-line="keyboard"/>
+                </svg>
+                <div id="history-axis"></div>
+              </div>
+            </div>
+          </article>
           <!-- 托盘样式 -->
           <article class="card spot reveal b-tray">
             <div class="card-copy">
@@ -399,7 +429,7 @@ See LICENSE in the repository root for the full terms. -->
           <article class="card spot reveal b-dev">
             <div class="card-copy">
               <h3 data-i18n="f.dev.t">2.4G 与蓝牙，一个面板看全</h3>
-              <p data-i18n="f.dev.d">集中查看受支持的 2.4G 接收器和可读取电量的蓝牙设备。型号与连接方式决定能否读取。</p>
+              <p data-i18n="f.dev.d">在一个面板查看支持的接收器和蓝牙设备。可开启「定期重新扫描设备」，每隔 1、3、5、10 或 30 分钟查找重新连接的设备，不改变电量轮询频率。</p>
             </div>
             <div class="viz orbit" aria-hidden="true">
               <div class="orbit-ring r1"></div>
@@ -425,7 +455,7 @@ See LICENSE in the repository root for the full terms. -->
           <article class="card spot reveal b-task">
             <div class="card-copy">
               <h3 data-i18n="f.task.t">任务栏与菜单栏，各有其位</h3>
-              <p data-i18n="f.task.d">Windows 任务栏小组件可切换位置、排列和文字底框，全屏时隐藏。macOS 把在线设备固定在顶部菜单栏：图标在上的紧凑双行，或图标在左的单行横排。</p>
+              <p data-i18n="f.task.d">在 Windows 上选择显示器、任务栏位置、排列和文字底框。副屏断开时小组件回到主屏，重连后自动归位，全屏时隐藏。macOS 菜单栏支持双行和单行显示。</p>
             </div>
             <div class="viz mini-bar" id="viz-task">
               <div class="mb-bar">

@@ -200,10 +200,51 @@ function setLanguage(lang) {
   renderPlatformLabels();
   updateShots();
   renderDevices();
+  renderHistory();
   renderDemo();
   storePreference('wdbm-lang',lang);
   document.title = (lang === 'zh' ? '无线设备电量监控' : 'Wireless Device Battery Monitor')+' · '+t('hero.title.line1')+' '+t('hero.title.line2');
 }
+// Hours before the end of the preview. A null sample interrupts the line.
+const historySamples = {
+  mouse: [[168,96],[148,94],[130,89],[122,89],[98,84],[82,81],[74,80],[68,null],[60,79],[42,76],[24,75],[16,75],[10,74],[6,74],[4,73],[2,73],[0,72]],
+  keyboard: [[168,61],[144,52],[120,39],[105,33],[98,86],[90,96],[72,88],[50,67],[32,51],[24,43],[16,39],[12,32],[6,27],[4,24],[2,19],[1,26],[0,35]]
+};
+let historyHours = 168;
+let historySeries = 'all';
+function renderHistory() {
+  $$('#history-period button').forEach(button => {
+    const active = Number(button.dataset.hours) === historyHours;
+    button.classList.toggle('is-active',active);
+    button.setAttribute('aria-pressed',active);
+  });
+  $$('#history-devices button').forEach(button => {
+    button.setAttribute('aria-pressed',button.dataset.series === historySeries);
+  });
+  for (const [id, samples] of Object.entries(historySamples)) {
+    const path = $('[data-line="'+id+'"]');
+    let command = 'M';
+    let d = '';
+    for (const [hours, level] of samples) {
+      if (hours > historyHours) continue;
+      if (level === null) { command = 'M'; continue; }
+      d += command + (560 * (1 - hours/historyHours)) + ' ' + (1.6 * (100-level));
+      command = 'L';
+    }
+    path.setAttribute('d',historySeries === 'all' || historySeries === id ? d : '');
+  }
+  const ticks = historyHours === 168 ? [7,4,2] : [historyHours,historyHours/2];
+  const unit = t(historyHours === 168 ? 'history.days' : 'history.hours');
+  $('#history-axis').replaceChildren(...[...ticks,0].map(n => {
+    const span = document.createElement('span');
+    span.textContent = n ? unit.replace('{n}',n) : t('history.now');
+    span.style.left = (100*(1-n/ticks[0]))+'%';
+    return span;
+  }));
+}
+onSegment('#history-period','hours',value => { historyHours=Number(value); renderHistory(); });
+onSegment('#history-devices','series',value => { historySeries=value; renderHistory(); });
+
 function renderDevices() {
   const query = $('#dv-search').value.trim().toLocaleLowerCase();
   const filtered = DEVICES.filter(d => (category === 'all' || d.categories.includes(category)) && [d.brand,d.models,d.protocol,d.aliases,...(d.localized || [])].join(' ').toLocaleLowerCase().includes(query));
@@ -401,25 +442,31 @@ async function loadRelease(){
     if(!/^v\d+\.\d+\.\d+$/.test(release.tag_name))return;
     $('#version-text').textContent=release.tag_name;
     $('#version-pill').href=REPO+'/releases/tag/'+release.tag_name;
-    const names = {
-      windows:'WirelessDeviceBatteryMonitor-'+release.tag_name+'.exe',
-      macos:'WirelessDeviceBatteryMonitor-macOS-'+release.tag_name+'.dmg'
-    };
-    $$('[data-download]').forEach(link => {
-      const name = names[link.dataset.download];
-      const path = '/zgmfx01a/wireless-device-battery-monitor/releases/download/'+release.tag_name+'/'+name;
-      const asset = release.assets.find(a => a.name === name &&
-        a.browser_download_url.toLowerCase() === 'https://github.com'+path.toLowerCase());
-      if (!asset) return;
-      link.href=asset.browser_download_url;
-      if (asset.size > 0) {
-        const size = document.createElement('small');
-        size.className = 'asset-size';
-        size.textContent = (asset.size/1024/1024).toFixed(1)+' MB';
-        link.append(size);
-      }
-    });
+    const links = $$('[data-download]');
+    const missing = links.filter(link => !setDownload(link, release, release.tag_name));
+    if (!missing.length) return;
+    const recent = await fetch('https://api.github.com/repos/zgmfx01a/wireless-device-battery-monitor/releases?per_page=20', {signal:AbortSignal.timeout(6000)});
+    if (!recent.ok) return;
+    const stable = (await recent.json()).filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
+      .sort((a,b) => b.published_at.localeCompare(a.published_at));
+    missing.forEach(link => stable.some(r => setDownload(link, r, release.tag_name)));
   }catch{/* Offline, rate-limited or blocked: the Releases link remains usable. */}
+}
+function setDownload(link, release, latest) {
+  const tag = release.tag_name;
+  const name = link.dataset.download === 'windows'
+    ? 'WirelessDeviceBatteryMonitor-'+tag+'.exe'
+    : 'WirelessDeviceBatteryMonitor-macOS-'+tag+'.dmg';
+  const url = REPO+'/releases/download/'+tag+'/'+name;
+  const asset = release.assets.find(a => a.state === 'uploaded' && a.size > 0 && a.name === name &&
+    a.browser_download_url.toLowerCase() === url.toLowerCase());
+  if (!asset) return false;
+  link.href = asset.browser_download_url;
+  const detail = document.createElement('small');
+  detail.className = 'asset-size';
+  detail.textContent = tag === latest ? (asset.size/1024/1024).toFixed(1)+' MB' : tag;
+  link.append(detail);
+  return true;
 }
 const browserLang = (navigator.language || '').toLowerCase();
 const preferred=readPreference('wdbm-lang') || (browserLang.startsWith('zh')?'zh':browserLang.startsWith('ru')?'ru':'en');
