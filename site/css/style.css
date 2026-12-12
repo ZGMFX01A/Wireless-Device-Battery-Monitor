@@ -376,12 +376,13 @@ button svg {
   display:block;
 }
 .demo {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) 310px;
-}
-.desk {
   position:relative;
-  min-height:565px;
+  display:grid;
+  --console-width:310px;
+  grid-template-columns:minmax(0,1fr) var(--console-width);
+}
+.desk,.secondary-screen {
+  position:relative;
   overflow:hidden;
   --dt:#ecf3f5;
   --dm:#aab7c1;
@@ -390,12 +391,12 @@ button svg {
   color:var(--dt);
   background:#101e29;
 }
-.desk[data-dtheme=light] {
+.desk[data-dtheme=light],.secondary-screen[data-dtheme=light] {
   --dt:#1c2e38;
   --dm:#536c7a;
   --ds:231 240 245;
   --db:#ffffff70;
-  background:#c7dce5;
+  background-color:#c7dce5;
 }
 .wallpaper {
   position:absolute;
@@ -912,6 +913,82 @@ button svg {
 }
 .tb-clock small {
   font-size:9px;
+}
+.secondary-screen {
+  position:absolute;
+  width:calc(100% - var(--console-width) - 450px);
+  left:32px;
+  top:45%;
+  transform:translateY(-50%);
+  aspect-ratio:16/9;
+  background-image:radial-gradient(ellipse at 85% 100%,#687ddd99,transparent 75%),
+    linear-gradient(140deg,#358d9955,transparent);
+  border:5px solid #172028;
+  border-radius:12px;
+  box-shadow:0 0 0 1px #ffffff35,0 14px 32px #06142440;
+}
+.secondary-screen:has(.taskbar[hidden]) {
+  background-image:none;
+}
+.screen-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:12px 14px;
+  font-size:12px;
+}
+.screen-head button {
+  padding:4px 10px;
+  border:1px solid var(--db);
+  border-radius:6px;
+  background:rgb(var(--ds) / .65);
+}
+.screen-head button:hover {
+  background:rgb(var(--ds));
+}
+.secondary-screen .tb-center,.secondary-screen .tb-right {
+  gap:8px;
+}
+#tb-monitor .is-active {
+  color:var(--accent);
+}
+#tb-monitor button:disabled {
+  opacity:.6;
+}
+.monitor-status {
+  margin-top:6px;
+  color:var(--muted);
+  font-size:12px;
+}
+@media(min-width:1141px) {
+  [data-platform=windows] .console-head,
+  [data-platform=windows] .console > .field {
+    margin-bottom:13px;
+  }
+  [data-platform=windows] .console-note {
+    margin-top:10px;
+  }
+}
+@media(min-width:761px) and (max-width:1140px) {
+  .demo[data-platform=windows] .console {
+    grid-column:2;
+    grid-row:1/3;
+    max-height:718px;
+  }
+}
+@media(max-width:1140px) {
+  .secondary-screen {
+    position:relative;
+    inset:auto;
+    transform:none;
+    width:auto;
+    aspect-ratio:auto;
+    height:108px;
+    border:0;
+    border-top:3px solid var(--bg);
+    border-radius:0;
+    box-shadow:none;
+  }
 }
 .tray-tip,.tray-menu,.toast {
   position:absolute;
@@ -1869,7 +1946,7 @@ kbd {
     gap:16px;
   }
   .demo {
-    grid-template-columns:minmax(0,1fr) 280px;
+    --console-width:280px;
   }
   .console {
     padding:22px;
@@ -2574,9 +2651,23 @@ kbd {
   [data-platform=macos] .device-main {
     margin-block:4px;
   }
-  .tb-center:has(.tb-widget:not([hidden])) .tb-app {
+  [data-platform=windows] #primary-bar:has(.pinned-device) .tb-app {
     display:none;
   }
   [data-platform=macos] .tb-sys { display:flex; }
   [data-platform=macos] .tb-sys svg + svg { display:none; }
+}
+@media(max-width:1000px) {
+  [data-platform=windows] #primary-bar:has(.pinned-device) .tb-search,
+  [data-platform=windows] #primary-bar:has(.pinned-device) .tb-a1 {
+    display:none;
+  }
+}
+@media(max-width:380px) {
+  [data-platform=windows] #primary-bar:has(.pinned-device) .tb-chevron {
+    display:none;
+  }
+  .tb-widget {
+    gap:6px;
+  }
 }

@@ -84,7 +84,7 @@ These screenshots show Windows. Try the macOS menu bar in the [interactive demo]
     </td>
     <td width="50%" valign="top">
       <h3>📌 Pin the devices you want to see</h3>
-      On Windows, pin devices to the taskbar widget next to the tray or at the left of the taskbar, with an optional translucent backdrop.<br/>
+      On Windows, pin devices to the taskbar on your primary or secondary monitor. Place the widget beside the tray or at the left edge, with an optional translucent backdrop. If the secondary monitor disconnects, the widget moves to the primary and returns when you reconnect it.<br/>
       On macOS, pin online devices to the top menu bar. Two or more use a multi-device strip.
     </td>
   </tr>

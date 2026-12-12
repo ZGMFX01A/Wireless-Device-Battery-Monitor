@@ -7,6 +7,8 @@ const APP_STRINGS = {
   "mac.layout.title": ["菜单栏多设备排列", "Menu Bar Layout", "Вид в строке меню"],
   "mac.layout.stacked": ["紧凑双行（图标在上）", "Compact Stacked", "Компактно (сверху)"],
   "mac.layout.inline": ["单行横排（图标在左）", "Single Row", "В строку (слева)"],
+  "settings.taskbar_monitor.title": ["任务栏显示器", "Taskbar Monitor", "Монитор панели задач"],
+  "settings.taskbar_monitor.disconnected": ["副屏已断开 · 暂用主屏", "Monitor disconnected · using primary", "Монитор отключён · временно на основном"],
   "settings.taskbar_position.title": ["任务栏小组件位置", "Taskbar Widget Position", "Позиция на панели задач"],
   "settings.taskbar_position.tray_left": ["托盘左侧", "Left of tray", "Слева от трея"],
   "settings.taskbar_position.taskbar_left": ["任务栏左侧", "Left of taskbar", "Слева на панели"],

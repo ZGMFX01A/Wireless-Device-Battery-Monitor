@@ -12,6 +12,8 @@ const detectedMac = visitorPlatform ? visitorPlatform === 'macOS' :
   /^Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2;
 let platform = detectedMac ? 'macos' : 'windows';
 let macLayout = 'stacked';
+let taskbarMonitor = 'primary';
+let secondaryConnected = true;
 const isMac = () => platform === 'macos';
 const LANG_NAMES = {zh:'中文', en:'EN', ru:'RU'};
 const htmlEscape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -153,6 +155,7 @@ function notifyLow(d) {
 }
 function setDemoTheme(theme) {
   $('#desk').dataset.dtheme = theme;
+  $('#secondary-screen').dataset.dtheme = theme;
   syncSegments('#dtheme-seg','dtheme',theme);
 }
 function shotPath(kind, theme) {
@@ -278,12 +281,28 @@ onSegment('#mac-layout','layout',value => {
   syncSegments('#mac-layout','layout',macLayout);
   renderDemo();
 });
-function setTaskbarPosition(value) {
-  const widget = $('#tb-widget');
-  if (value === 'left') $('.tb-center').prepend(widget);
-  else $('.tb-right').prepend(widget);
+function placeTaskbarWidget() {
+  const secondary = taskbarMonitor === 'secondary';
+  const bar = secondary && secondaryConnected ? $('#secondary-bar') : $('#primary-bar');
+  const slot = $('#tb-position').value === 'left' ? '.tb-center' : '.tb-right';
+  $(slot, bar).prepend($('#tb-widget'));
+  syncSegments('#tb-monitor','monitor',taskbarMonitor);
+  $('#tb-monitor [data-monitor=secondary]').disabled = !secondaryConnected;
+  $('#monitor-status').hidden = !secondary || secondaryConnected;
+  $('#secondary-bar').hidden = !secondaryConnected;
+  const connection = $('#screen-connection');
+  connection.dataset.i18n = secondaryConnected ? 'demo.disconnect' : 'demo.reconnect';
+  connection.textContent = t(connection.dataset.i18n);
 }
-$('#tb-position').addEventListener('change',e => setTaskbarPosition(e.target.value));
+onSegment('#tb-monitor','monitor',value => {
+  taskbarMonitor = value;
+  placeTaskbarWidget();
+});
+$('#screen-connection').addEventListener('click',() => {
+  secondaryConnected = !secondaryConnected;
+  placeTaskbarWidget();
+});
+$('#tb-position').addEventListener('change',placeTaskbarWidget);
 onSegment('#dev-seg','device',value => { selected=value; renderDemo(); });
 $('#batt-range').addEventListener('input',e => { selectedDevice().level=Number(e.target.value); renderDemo(); notifyLow(selectedDevice()); });
 for (const [id,key] of [['charge-btn','charging'],['offline-btn','offline'],['pin-btn','pinned']]) {
@@ -343,7 +362,8 @@ $('#tray-menu').addEventListener('click',e=>{
 $('#demo-reset').addEventListener('click',()=>{
   devices=initialDevices();selected='mouse';trayStyle='capsule';priority='mouse';low=20;alertLevels.clear();
   macLayout='stacked';syncSegments('#mac-layout','layout',macLayout);
-  $('#tb-position').value='tray';setTaskbarPosition('tray');setTaskbarBackdrop(false);
+  taskbarMonitor='primary';secondaryConnected=true;
+  $('#tb-position').value='tray';placeTaskbarWidget();setTaskbarBackdrop(false);
   $('#prio-sel').value='mouse';syncSegments('#low-seg','low',low);setDemoTheme(root.dataset.theme);
   $('#glass-range').value=25;$('#glass-range').dispatchEvent(new Event('input'));$('#toast').classList.remove('is-open');
   renderDemo();setFlyout(true);demoMessage('demo.resetDone');

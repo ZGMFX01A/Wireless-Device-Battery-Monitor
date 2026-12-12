@@ -58,7 +58,7 @@ node --test tests/site-icons.test.cjs
 - `src/ui/strings.rs`、`panels.rs`、`dialogs.rs`、`skin.rs`：真实标签、设备编辑、磨砂、状态配色（正常 ≥50、警告 20–49、低电 <20；充电与离线优先）。提醒阈值与状态配色是独立规则。
 - `src/service.rs`、`device_display.rs`：在线/离线/未知与保留读数、设备身份。页面不承诺所有设备都会提供精确电量或充电状态。
 - `src/host.rs::notify_level`：0% 不触发提醒；同读数不重复；继续下降可再次提醒。`src/host.rs`：界面进程关闭后约 30 秒退出。
-- `src/taskbar.rs`、`src/tooltip.rs`：Windows 任务栏小组件的位置、排列、底框和全屏隐藏，以及悬停提示。
+- `src/taskbar.rs`、`src/tooltip.rs`：Windows 任务栏小组件的显示器、位置、排列、底框和全屏隐藏，以及悬停提示。在演示中将「任务栏显示器」切到副屏，再点「断开副屏」和「重新连接」，可观察小组件暂回主屏和自动归位。托盘图标始终留在主屏。
 - `src/menubar.rs`、`src/host/macos.rs`、`src/view.rs`：macOS 菜单栏、紧凑浮窗、提示卡片、菜单和系统通知。菜单栏多设备数字颜色以提醒阈值为准，独立于面板卡片配色。
 - `src/startup/`、`macos/Info.plist`、`scripts/build-macos.sh` 与 `.github/workflows/release.yml`：开机自启、最低系统版本、Universal 打包和发布附件。
 - `src/update.rs`、`src/update/network.rs`、`src/swap.rs`：续传、SHA-256、Ed25519 与替换恢复。

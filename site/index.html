@@ -236,7 +236,7 @@ See LICENSE in the repository root for the full terms. -->
                 </div>
 
                 <!-- Windows 11 任务栏 -->
-                <div class="taskbar">
+                <div class="taskbar" id="primary-bar" role="group" data-i18n-attr="aria-label:demo.primary">
                   <div class="mac-menus" data-mac hidden aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M17.9 12.5c0-2 1.6-3 1.7-3.1a4.3 4.3 0 0 0-3.4-1.8c-1.5-.2-2.8.8-3.6.8-.7 0-1.9-.8-3.1-.8A4.5 4.5 0 0 0 5.7 10c-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.8 2.3 1.2-.1 1.6-.7 3.1-.7s1.9.7 3.1.7 2-1.1 2.7-2.2a9.3 9.3 0 0 0 1.3-2.6 4.4 4.4 0 0 1-1.9-4.1ZM15.5 6.1a4.2 4.2 0 0 0 1-3.1c-1 .1-2.2.7-2.9 1.5a4 4 0 0 0-1 3c1.1.1 2.2-.6 2.9-1.4Z"/></svg>
                     <b>Finder</b><span data-i18n="demo.mac.file">文件</span><span data-i18n="demo.mac.edit">编辑</span>
@@ -265,6 +265,22 @@ See LICENSE in the repository root for the full terms. -->
                 </div>
               </div>
 
+              <section class="secondary-screen" id="secondary-screen" data-win aria-labelledby="secondary-label">
+                <div class="screen-head">
+                  <span id="secondary-label" data-i18n="demo.secondary">副屏</span>
+                  <button id="screen-connection" data-i18n="demo.disconnect">断开副屏</button>
+                </div>
+                <div class="taskbar" id="secondary-bar">
+                  <div class="tb-center">
+                    <span class="tb-app tb-start" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                    <span class="tb-app tb-a1" aria-hidden="true"></span>
+                  </div>
+                  <div class="tb-right">
+                    <span class="tb-clock" aria-hidden="true">22:16</span>
+                  </div>
+                </div>
+              </section>
+
               <!-- 模拟控制台 -->
               <aside class="console" aria-labelledby="console-title">
                 <div class="console-head">
@@ -289,6 +305,14 @@ See LICENSE in the repository root for the full terms. -->
                   <button class="toggle" id="charge-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.charging">充电中</span></button>
                   <button class="toggle" id="offline-btn" aria-pressed="false"><span class="toggle-knob"></span><span data-i18n="demo.offline">离线</span></button>
                   <button class="toggle" id="pin-btn" aria-pressed="false"><span class="toggle-knob"></span><span id="pin-label">固定到任务栏</span></button>
+                </div>
+                <div class="field console-layout" data-win>
+                  <div class="field-label" id="monitor-label" data-app="settings.taskbar_monitor.title">任务栏显示器</div>
+                  <div class="seg seg-sm" id="tb-monitor" role="group" aria-labelledby="monitor-label">
+                    <button class="seg-item is-active" aria-pressed="true" data-monitor="primary" data-i18n="demo.primary">主屏</button>
+                    <button class="seg-item" aria-pressed="false" data-monitor="secondary" data-i18n="demo.secondary">副屏</button>
+                  </div>
+                  <p class="monitor-status" id="monitor-status" role="status" hidden data-app="settings.taskbar_monitor.disconnected">副屏已断开 · 暂用主屏</p>
                 </div>
                 <div class="field console-layout" data-mac hidden>
                   <div class="field-label" id="mac-layout-label" data-app="mac.layout.title">菜单栏多设备排列</div>
@@ -454,8 +478,8 @@ See LICENSE in the repository root for the full terms. -->
           <!-- 任务栏固定 -->
           <article class="card spot reveal b-task">
             <div class="card-copy">
-              <h3 data-i18n="f.task.t">任务栏与菜单栏，各有其位</h3>
-              <p data-i18n="f.task.d">在 Windows 上选择显示器、任务栏位置、排列和文字底框。副屏断开时小组件回到主屏，重连后自动归位，全屏时隐藏。macOS 菜单栏支持双行和单行显示。</p>
+              <h3 data-i18n="f.task.t">多屏办公，电量放在哪块屏？</h3>
+              <p data-i18n="f.task.d">在 Windows 上，把电量小组件放到主屏或副屏的任务栏。副屏断开时，小组件暂时移回主屏，重连后自动归位。位置、排列和文字底框都可调整，全屏时自动隐藏。macOS 菜单栏支持双行和单行显示。</p>
             </div>
             <div class="viz mini-bar" id="viz-task">
               <div class="mb-bar">
