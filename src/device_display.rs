@@ -150,18 +150,18 @@ pub fn is_lamzu(device: &Descriptor) -> bool {
         )
 }
 
-/// 仅凭既有 ARDOR Fury 精确端点或已确认目录 `ardor:` 模型键显示 Ardor 徽章，
-/// 严禁凭共享方案商 VID（如 `3554`）推断品牌。
+/// FA60 是共享接收器，只有电量帧确认 Fury 后才能显示品牌。
 pub fn is_ardor(device: &Descriptor) -> bool {
-    let fury = device.kind == Kind::Mouse && device.id.starts_with("hid:1d57:fa60:");
-    let catalog_model = device.identity.as_ref().is_some_and(|identity| {
-        identity.model_source == Some(battery_protocol::ModelSource::CatalogRule)
-            && identity
-                .model_key
-                .as_deref()
-                .is_some_and(|key| key.starts_with("ardor:"))
-    });
-    fury || catalog_model
+    use battery_protocol::ModelSource;
+    device.identity.as_ref().is_some_and(|identity| {
+        matches!(
+            identity.model_source,
+            Some(ModelSource::CatalogRule | ModelSource::ProtocolIdentity)
+        ) && identity
+            .model_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("ardor:"))
+    })
 }
 
 /// 计算主面板电量进度条宽度比例（0.0..=1.0），避免原样透传超过 100 的原始电量字节时撑破卡片。
@@ -758,6 +758,11 @@ mod tests {
             None,
         );
         fury.id = "hid:1d57:fa60:Mouse:container:2".into();
+        assert!(!is_ardor(&fury));
+        fury.identity.as_mut().unwrap().model_source = Some(ModelSource::ProtocolIdentity);
+        fury.identity.as_mut().unwrap().model_key = Some("inphic_in6se".into());
+        assert!(!is_ardor(&fury));
+        fury.identity.as_mut().unwrap().model_key = Some("ardor:fury".into());
         assert!(is_ardor(&fury));
 
         let mut shared_vid = descriptor(
