@@ -773,6 +773,16 @@ mod tests {
         );
         shared_vid.id = "hid:3554:f53f:Mouse:container:3".into();
         assert!(!is_ardor(&shared_vid));
+        shared_vid.id = "hid:3554:f53c:Mouse:container:3".into();
+        assert!(!is_ardor(&shared_vid));
+        let mut wired = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Usb,
+            BatteryCapability::Present,
+            Some("compx:3554:f59a"),
+        );
+        wired.id = "hid:3554:f59a:Mouse:container:4".into();
+        assert!(!is_ardor(&wired));
     }
 
     #[test]
