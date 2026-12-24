@@ -296,7 +296,7 @@ jobs:
   publish-macos:
     name: Add the Universal disk image to the release
     needs: [build, publish, build-macos]
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -319,8 +319,8 @@ jobs:
           dmg="dist/$name"
           info=dist/build-info-macos.json
           manifest=dist/gpui-macos.json
-          size="$(stat -f%z "$dmg")"
-          checksum="$(shasum -a 256 < "$dmg")"
+          size="$(stat -c %s "$dmg")"
+          checksum="$(sha256sum < "$dmg")"
           sha256="${checksum%% *}"
           jq -e --arg name "$name" --arg version "$APP_VERSION" --arg sha "$sha256" --argjson size "$size" '
             .artifact == $name and .arch == "universal" and .version == $version
