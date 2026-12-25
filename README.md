@@ -137,17 +137,17 @@
 > 启动后没有窗口是正常的，它安静地待在托盘里。没看到图标时，检查任务栏右侧的折叠区域，可把图标拖到常显区域。
 
 <details>
-<summary>通过 Scoop 安装</summary>
+<summary>通过 Scoop 安装（社区维护）</summary>
 <br/>
 
-也可以通过 [Scoop](https://scoop.sh/) 安装（使用社区维护的 [groot-scoop-bucket](https://github.com/greatkeke/groot-scoop-bucket)）：
+也可以通过 [Scoop](https://scoop.sh/) 安装（由第三方社区维护的 [groot-scoop-bucket](https://github.com/greatkeke/groot-scoop-bucket)，非官方渠道）：
 
 ```powershell
 scoop bucket add groot https://github.com/greatkeke/groot-scoop-bucket
-scoop install wireless-device-battery-monitor
+scoop install groot/wireless-device-battery-monitor
 ```
 
-通过 Scoop 安装后，建议关闭应用内自动更新，改用 `scoop update` 更新。
+通过 Scoop 安装后，建议保持应用内自动更新关闭；更新前请先退出托盘程序，再使用 `scoop update` 更新。
 
 </details>
 

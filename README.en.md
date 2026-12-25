@@ -137,17 +137,17 @@ These screenshots show Windows. Try the macOS menu bar in the [interactive demo]
 > No window at startup is normal — the app waits quietly in the tray. If you can't see the icon, check the hidden icons area on the right of the taskbar and drag it into the visible tray.
 
 <details>
-<summary>Install with Scoop</summary>
+<summary>Install with Scoop (Community-maintained)</summary>
 <br/>
 
-You can also install the app with [Scoop](https://scoop.sh/) using the community-maintained [groot-scoop-bucket](https://github.com/greatkeke/groot-scoop-bucket):
+You can also install the app with [Scoop](https://scoop.sh/) via the unofficial, community-maintained [groot-scoop-bucket](https://github.com/greatkeke/groot-scoop-bucket):
 
 ```powershell
 scoop bucket add groot https://github.com/greatkeke/groot-scoop-bucket
-scoop install wireless-device-battery-monitor
+scoop install groot/wireless-device-battery-monitor
 ```
 
-When installed via Scoop, consider turning off the in-app auto-updater and updating with `scoop update` instead.
+When installed via Scoop, keep the in-app auto-updater turned off, quit the tray app before upgrading, and update with `scoop update` instead.
 
 </details>
 
