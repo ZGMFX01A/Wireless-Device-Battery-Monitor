@@ -137,6 +137,21 @@
 > Отсутствие окна при запуске — это нормально: приложение тихо работает в трее. Если значка не видно, проверьте скрытые значки справа на панели задач и перетащите его в видимую область.
 
 <details>
+<summary>Установка через Scoop (поддерживается сообществом)</summary>
+<br/>
+
+Приложение также можно установить через [Scoop](https://scoop.sh/) из неофициального стороннего bucket [groot-scoop-bucket](https://github.com/greatkeke/groot-scoop-bucket), поддерживаемого сообществом:
+
+```powershell
+scoop bucket add groot https://github.com/greatkeke/groot-scoop-bucket
+scoop install groot/wireless-device-battery-monitor
+```
+
+При установке через Scoop рекомендуется оставить встроенное автообновление отключённым, закрывать приложение в трее перед обновлением и обновлять его командой `scoop update`.
+
+</details>
+
+<details>
 <summary>Обновление со старой версии / перенос приложения</summary>
 <br/>
 
