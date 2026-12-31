@@ -1290,7 +1290,13 @@ impl HostedPanel {
     ) -> Option<Self> {
         let [width, height] = if initial == Mode::Flyout {
             let banners = usize::from(input_monitoring_denied()) + usize::from(bluetooth_denied());
-            macos_flyout_size(state.rows.len(), earbud_rows(&state.rows), false, false, banners)
+            macos_flyout_size(
+                state.rows.len(),
+                earbud_rows(&state.rows),
+                false,
+                false,
+                banners,
+            )
         } else {
             state.prefs.settings_window_size()
         };
@@ -1737,9 +1743,18 @@ mod audit_child_mail {
             macos_flyout_size(2, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 358]
         );
-        assert_eq!(macos_flyout_size(2, 1, false, false, 0), [MACOS_FLYOUT_WIDTH, 398]);
-        assert_eq!(macos_flyout_size(2, 2, false, false, 0), [MACOS_FLYOUT_WIDTH, 438]);
-        assert_eq!(macos_flyout_size(3, 1, false, false, 0), [MACOS_FLYOUT_WIDTH, 480]);
+        assert_eq!(
+            macos_flyout_size(2, 1, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 398]
+        );
+        assert_eq!(
+            macos_flyout_size(2, 2, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 438]
+        );
+        assert_eq!(
+            macos_flyout_size(3, 1, false, false, 0),
+            [MACOS_FLYOUT_WIDTH, 480]
+        );
         assert_eq!(
             macos_flyout_size(3, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 476]

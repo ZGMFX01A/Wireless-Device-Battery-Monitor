@@ -212,7 +212,11 @@ impl EarbudText {
     pub fn ink(&self, skin: Skin) -> u32 {
         self.level.map_or_else(
             || skin.sub_rgb(),
-            |level| BatteryTone::for_reading(true, false, Some(level)).palette(skin.dark).0,
+            |level| {
+                BatteryTone::for_reading(true, false, Some(level))
+                    .palette(skin.dark)
+                    .0
+            },
         )
     }
 }
@@ -232,7 +236,13 @@ pub(crate) fn earbud_text(buds: battery_protocol::EarbudLevels) -> [EarbudText; 
         is_value: true,
         level,
     };
-    [label("L", 0), value(buds.left), label("·", 7), label("R", 7), value(buds.right)]
+    [
+        label("L", 0),
+        value(buds.left),
+        label("·", 7),
+        label("R", 7),
+        value(buds.right),
+    ]
 }
 
 /// Use a system font, with tabular figures only for changing numeric values.

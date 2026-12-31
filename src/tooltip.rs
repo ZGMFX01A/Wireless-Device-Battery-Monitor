@@ -67,7 +67,9 @@ impl Content {
                                 .and_then(|b| b.percentage())
                                 .map_or_else(|| "—".into(), |p| format!("{p}%"))
                         },
-                        earbuds: battery.filter(|b| b.percentage_known).and_then(|b| b.earbuds),
+                        earbuds: battery
+                            .filter(|b| b.percentage_known)
+                            .and_then(|b| b.earbuds),
                         charge: battery.map(|b| b.charge),
                         tone: BatteryTone::for_reading(
                             battery.is_some(),
@@ -457,7 +459,11 @@ fn detail_line(
 ) -> i32 {
     let mut offset = 0;
     for part in earbud_text(buds) {
-        let font = if part.is_value { &fonts.detail_value } else { &fonts.detail_label };
+        let font = if part.is_value {
+            &fonts.detail_value
+        } else {
+            &fonts.detail_label
+        };
         unsafe { SelectObject(dc, font.0) };
         offset += px(part.gap, dpi);
         let width = text_width(dc, &part.text);
@@ -471,7 +477,13 @@ fn detail_line(
                 right: (left + offset + width).min(right),
                 bottom: top + px(EARBUD_DETAIL_HEIGHT, dpi),
             };
-            draw_text(dc, &part.text, &mut bounds, part.ink(skin), DT_VCENTER | DT_SINGLELINE);
+            draw_text(
+                dc,
+                &part.text,
+                &mut bounds,
+                part.ink(skin),
+                DT_VCENTER | DT_SINGLELINE,
+            );
         }
         offset += width;
     }
@@ -483,9 +495,8 @@ fn detail_line(
 /// 汇总文案同时用于实测宽度与最终绘制。
 fn summary_text(p: &Popup) -> Option<String> {
     let remaining = p.content.rows.len() - p.count;
-    (remaining > 0).then(|| {
-        label(p.content.locale, "tray.more").replace("{count}", &remaining.to_string())
-    })
+    (remaining > 0)
+        .then(|| label(p.content.locale, "tray.more").replace("{count}", &remaining.to_string()))
 }
 
 fn preferred_width(hwnd: HWND, p: &Popup) -> i32 {
@@ -505,13 +516,19 @@ fn preferred_width(hwnd: HWND, p: &Popup) -> i32 {
             .max()
             .unwrap_or_default();
         let value = fonts.value_width(dc, p.content.locale);
-        let detail = p.content.rows.iter().take(p.count)
+        let detail = p
+            .content
+            .rows
+            .iter()
+            .take(p.count)
             .filter_map(|row| row.earbuds)
             .map(|buds| detail_line(dc, (&fonts, p.dpi), (buds, None)))
             .max()
             .unwrap_or_default();
         let summary = summary_text(p).map_or(0, |text| text_width(dc, &text));
-        let content = (name + px(VALUE_GAP, p.dpi) + value).max(detail).max(summary);
+        let content = (name + px(VALUE_GAP, p.dpi) + value)
+            .max(detail)
+            .max(summary);
         SelectObject(dc, old_font);
         ReleaseDC(hwnd, dc);
         (px(LABEL_OFFSET, p.dpi) + content + px(INSET_X, p.dpi))
@@ -565,7 +582,14 @@ fn show(hwnd: HWND) {
 }
 /// 先逐行转换为物理像素，保证容量、总高和绘制位置一致。
 fn row_height(row: &Device, dpi: u32) -> i32 {
-    px(if row.earbuds.is_some() { EARBUD_ROW_HEIGHT } else { ROW_HEIGHT }, dpi)
+    px(
+        if row.earbuds.is_some() {
+            EARBUD_ROW_HEIGHT
+        } else {
+            ROW_HEIGHT
+        },
+        dpi,
+    )
 }
 
 /// 只有真正的空列表才保留一行空态文字。
@@ -575,7 +599,11 @@ fn popup_height(rows: &[Device], count: usize, dpi: u32) -> i32 {
     } else {
         rows[..count].iter().map(|row| row_height(row, dpi)).sum()
     };
-    let summary = if count < rows.len() { px(SUMMARY_HEIGHT, dpi) } else { 0 };
+    let summary = if count < rows.len() {
+        px(SUMMARY_HEIGHT, dpi)
+    } else {
+        0
+    };
     2 * px(INSET_Y, dpi) + body + summary
 }
 
@@ -584,10 +612,13 @@ fn visible_rows(rows: &[Device], available: i32, dpi: u32) -> usize {
     let space = available - 2 * px(INSET_Y, dpi);
     let fit = |limit| {
         let mut used = 0;
-        rows.iter().take(MAX_ROWS).take_while(|row| {
-            used += row_height(row, dpi);
-            used <= limit
-        }).count()
+        rows.iter()
+            .take(MAX_ROWS)
+            .take_while(|row| {
+                used += row_height(row, dpi);
+                used <= limit
+            })
+            .count()
     };
     if fit(space) == rows.len() {
         rows.len()
@@ -943,7 +974,11 @@ mod tests {
             state.rows[0].battery = Some(reading);
             let content = Content::of(&state);
             let charging = label(content.locale, "device.charging_short");
-            assert!(content.accessible_text().ends_with(&format!("72% ({expected}), {charging}")));
+            assert!(
+                content
+                    .accessible_text()
+                    .ends_with(&format!("72% ({expected}), {charging}"))
+            );
         }
         state.rows[0].error = Some("offline".into());
         assert_eq!(Content::of(&state).rows[0].earbuds, None);

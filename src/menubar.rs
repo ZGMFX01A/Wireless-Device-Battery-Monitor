@@ -151,7 +151,9 @@ impl TooltipContent {
                                 .and_then(|b| b.percentage())
                                 .map_or_else(|| "—".into(), |p| format!("{p}%"))
                         },
-                        earbuds: battery.filter(|b| b.percentage_known).and_then(|b| b.earbuds),
+                        earbuds: battery
+                            .filter(|b| b.percentage_known)
+                            .and_then(|b| b.earbuds),
                         has_charge: battery.is_some(),
                         tone: BatteryTone::for_reading(
                             battery.is_some(),
@@ -560,7 +562,11 @@ fn status_image(presentation: &MenuBarPresentation) -> Retained<NSImage> {
 
 /// 容量、图片尺寸和逐行绘制共用设备行高。
 fn tooltip_row_height(row: &TooltipRow) -> f64 {
-    if row.earbuds.is_some() { TOOLTIP_EARBUD_ROW_HEIGHT } else { TOOLTIP_ROW_HEIGHT }
+    if row.earbuds.is_some() {
+        TOOLTIP_EARBUD_ROW_HEIGHT
+    } else {
+        TOOLTIP_ROW_HEIGHT
+    }
 }
 
 /// 屏幕安全边距已由调用方扣除；放不下全部设备时为汇总保留空间。
@@ -568,10 +574,13 @@ pub(crate) fn tooltip_visible_rows(rows: &[TooltipRow], available_height: f64) -
     let space = available_height - 2.0 * TOOLTIP_INSET_Y;
     let fit = |limit| {
         let mut used = 0.0;
-        rows.iter().take(TOOLTIP_MAX_ROWS).take_while(|row| {
-            used += tooltip_row_height(row);
-            used <= limit
-        }).count()
+        rows.iter()
+            .take(TOOLTIP_MAX_ROWS)
+            .take_while(|row| {
+                used += tooltip_row_height(row);
+                used <= limit
+            })
+            .count()
     };
     if fit(space) == rows.len() {
         rows.len()
@@ -624,30 +633,43 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
     let count = visible_count.min(content.rows.len());
     let visible = &content.rows[..count];
     let remaining = content.rows.len() - count;
-    let summary = (remaining > 0).then(|| {
-        label(content.locale, "tray.more").replace("{count}", &remaining.to_string())
-    });
+    let summary = (remaining > 0)
+        .then(|| label(content.locale, "tray.more").replace("{count}", &remaining.to_string()));
     // 分段测量一次，绘制时复用实际字宽，避免字体和取整造成偏差。
-    let details: Vec<_> = visible.iter().map(|row| {
-        row.earbuds.map(|buds| earbud_text(buds).map(|part| {
-            let font = if part.is_value { &detail_value } else { &detail_label };
-            let width = measure_text(&part.text, font).width.ceil();
-            (part, width)
-        }))
-    }).collect();
+    let details: Vec<_> = visible
+        .iter()
+        .map(|row| {
+            row.earbuds.map(|buds| {
+                earbud_text(buds).map(|part| {
+                    let font = if part.is_value {
+                        &detail_value
+                    } else {
+                        &detail_label
+                    };
+                    let width = measure_text(&part.text, font).width.ceil();
+                    (part, width)
+                })
+            })
+        })
+        .collect();
     let width = if content.rows.is_empty() {
         let empty_w = measure_text(label(content.locale, "tray.no_devices"), &name_font).width;
         (2.0 * TOOLTIP_INSET_X + empty_w)
             .clamp(TOOLTIP_MIN_WIDTH, TOOLTIP_MAX_WIDTH)
             .ceil()
     } else {
-        let max_name = visible.iter()
+        let max_name = visible
+            .iter()
             .map(|row| measure_text(&row.name, &name_font).width)
             .fold(0.0_f64, f64::max);
-        let max_detail = details.iter().flatten()
+        let max_detail = details
+            .iter()
+            .flatten()
             .map(|line| line.iter().map(|(p, w)| f64::from(p.gap) + *w).sum::<f64>())
             .fold(0.0_f64, f64::max);
-        let summary_width = summary.as_ref().map_or(0.0, |text| measure_text(text, &name_font).width);
+        let summary_width = summary
+            .as_ref()
+            .map_or(0.0, |text| measure_text(text, &name_font).width);
         let body = (max_name + TOOLTIP_VALUE_GAP + value_reserve)
             .max(max_detail)
             .max(summary_width);
@@ -660,8 +682,13 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
     } else {
         visible.iter().map(tooltip_row_height).sum()
     };
-    let height = 2.0 * TOOLTIP_INSET_Y + body_height
-        + if summary.is_some() { TOOLTIP_SUMMARY_HEIGHT } else { 0.0 };
+    let height = 2.0 * TOOLTIP_INSET_Y
+        + body_height
+        + if summary.is_some() {
+            TOOLTIP_SUMMARY_HEIGHT
+        } else {
+            0.0
+        };
 
     let content = content.clone();
     let handler = RcBlock::new(move |rect: NSRect| {
@@ -813,7 +840,11 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
                     if left >= right {
                         break;
                     }
-                    let font = if part.is_value { &detail_value } else { &detail_label };
+                    let font = if part.is_value {
+                        &detail_value
+                    } else {
+                        &detail_label
+                    };
                     draw_clipped(
                         &part.text,
                         font,
@@ -1689,7 +1720,10 @@ mod tests {
     #[test]
     fn tooltip_earbuds_follow_online_percentage() {
         let mut state = State::demo();
-        let skin = Skin { dark: false, glass: 0 };
+        let skin = Skin {
+            dark: false,
+            glass: 0,
+        };
         state.rows[0].battery.as_mut().unwrap().earbuds = EarbudLevels::new(Some(81), Some(9));
         state.rows[1].battery.as_mut().unwrap().earbuds = EarbudLevels::new(None, Some(79));
         let content = TooltipContent::of(&state);
@@ -1702,7 +1736,12 @@ mod tests {
         assert_eq!(one[4].text, "79%");
         state.rows[0].error = Some("offline".into());
         state.rows[1].battery.as_mut().unwrap().percentage_known = false;
-        assert!(TooltipContent::of(&state).rows.iter().all(|r| r.earbuds.is_none()));
+        assert!(
+            TooltipContent::of(&state)
+                .rows
+                .iter()
+                .all(|r| r.earbuds.is_none())
+        );
     }
 
     #[test]

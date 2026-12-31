@@ -15,13 +15,21 @@ const INPUT_MONITORING_SETTINGS_URL: &str =
 /// 单侧分舱固定方向和数字宽度，窄卡片只收缩中间轨道。
 fn earbud_cell(k: Skin, active: bool, side: (&'static str, Option<u8>)) -> Div {
     let (label, level) = side;
-    let mut rail = div().flex_1().min_w_0().h(px(4.)).rounded_full().bg(k.meter_rail());
+    let mut rail = div()
+        .flex_1()
+        .min_w_0()
+        .h(px(4.))
+        .rounded_full()
+        .bg(k.meter_rail());
     let (value, color) = if let Some(level) = level {
-        let (ink, start, end) = BatteryTone::for_reading(active, false, Some(level)).palette(k.dark);
+        let (ink, start, end) =
+            BatteryTone::for_reading(active, false, Some(level)).palette(k.dark);
         rail = rail.child(
             div()
                 .h_full()
-                .w(relative(crate::device_display::battery_meter_fraction(true, level)))
+                .w(relative(crate::device_display::battery_meter_fraction(
+                    true, level,
+                )))
                 .rounded_full()
                 .bg(gradient(start << 8 | 255, end << 8 | 255)),
         );
@@ -738,7 +746,10 @@ impl Panel {
                 // 暂存读数保留数值，但不按在线状态着色。
                 let active = online && !r.held;
                 card.child(
-                    row().w_full().gap(px(8.)).mb(px(8.))
+                    row()
+                        .w_full()
+                        .gap(px(8.))
+                        .mb(px(8.))
                         .child(earbud_cell(k, active, ("L", earbuds.left)))
                         .child(earbud_cell(k, active, ("R", earbuds.right))),
                 )
