@@ -12,6 +12,52 @@ use battery_protocol::{Source, codec::KYSONA_SLOT_UNPAIRED};
 const INPUT_MONITORING_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 
+/// 单侧分舱固定方向和数字宽度，窄卡片只收缩中间轨道。
+fn earbud_cell(k: Skin, active: bool, side: (&'static str, Option<u8>)) -> Div {
+    let (label, level) = side;
+    let mut rail = div().flex_1().min_w_0().h(px(4.)).rounded_full().bg(k.meter_rail());
+    let (value, color) = if let Some(level) = level {
+        let (ink, start, end) = BatteryTone::for_reading(active, false, Some(level)).palette(k.dark);
+        rail = rail.child(
+            div()
+                .h_full()
+                .w(relative(crate::device_display::battery_meter_fraction(true, level)))
+                .rounded_full()
+                .bg(gradient(start << 8 | 255, end << 8 | 255)),
+        );
+        (format!("{level}%"), rgb(ink).into())
+    } else {
+        ("—".into(), k.sub())
+    };
+    row()
+        .flex_1()
+        .min_w_0()
+        .gap(px(7.))
+        .px(px(9.))
+        .py(px(6.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(k.line())
+        .when(!k.dark, |d| d.bg(rgba(0x0f172a08)))
+        .child(
+            row()
+                .justify_center()
+                .size(px(18.))
+                .rounded(px(5.))
+                .flex_none()
+                .bg(rgba(if k.dark { 0xffffff10 } else { 0x0f172a0e }))
+                .child(txt(label, 11., k.sub()).font_weight(FontWeight::SEMIBOLD)),
+        )
+        .child(rail)
+        .child(
+            txt(value, 12., color)
+                .flex_none()
+                .whitespace_nowrap()
+                .font(numeric_font())
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
 fn time_text(sec: u64) -> Option<String> {
     if sec == 0 {
         return None;
@@ -438,7 +484,7 @@ impl Panel {
         let name = self.state.row_name(r);
         let b = r.battery;
         let online = b.is_some() && r.error.is_none();
-        let show_percent = (online || r.held) && b.is_some_and(|b| b.percentage_known);
+        let show_percent = card_shows_percent(r);
         let charge =
             online && b.is_some_and(|x| matches!(x.charge, Charge::Charging | Charge::Full));
         let pct = b.map_or(0, |x| x.display);
@@ -685,6 +731,18 @@ impl Panel {
                             .bg(gradient(fill_start << 8 | 255, fill_end << 8 | 255)),
                     ),
             )
+            .when(show_percent, |card| {
+                let Some(earbuds) = b.and_then(|x| x.earbuds) else {
+                    return card;
+                };
+                // 暂存读数保留数值，但不按在线状态着色。
+                let active = online && !r.held;
+                card.child(
+                    row().w_full().gap(px(8.)).mb(px(8.))
+                        .child(earbud_cell(k, active, ("L", earbuds.left)))
+                        .child(earbud_cell(k, active, ("R", earbuds.right))),
+                )
+            })
             .child(
                 row()
                     .justify_between()

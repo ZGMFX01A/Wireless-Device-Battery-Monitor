@@ -9,12 +9,12 @@ use crate::{
     model::{Priority, State, Style, TaskbarLayout, Theme},
     view::{
         locale,
-        skin::{BatteryTone, Skin},
+        skin::{BatteryTone, Skin, earbud_text},
         strings::{Locale, label},
     },
 };
 use async_channel::Sender;
-use battery_protocol::{Charge, Kind};
+use battery_protocol::{Charge, EarbudLevels, Kind};
 use block2::RcBlock;
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
@@ -62,6 +62,12 @@ const STACKED_MIN_WIDTH: f64 = 18.0;
 const STACKED_SPACING: f64 = 5.0;
 /// 悬停卡片单行设备高度（pt），与 Windows 端 `tooltip.rs` 保持一致。
 const TOOLTIP_ROW_HEIGHT: f64 = 31.0;
+/// 含分耳明细的整行高度（pt）。
+const TOOLTIP_EARBUD_ROW_HEIGHT: f64 = 48.0;
+/// 分耳设备图标、名称及主电量的对齐高度（pt）。
+const TOOLTIP_EARBUD_MAIN_HEIGHT: f64 = 26.0;
+/// 分耳明细文字高度（pt）。
+const TOOLTIP_EARBUD_DETAIL_HEIGHT: f64 = 18.0;
 /// 悬停卡片超出上限时的汇总行高度（pt）。
 const TOOLTIP_SUMMARY_HEIGHT: f64 = 24.0;
 /// 悬停卡片左右内边距（pt）。
@@ -105,6 +111,7 @@ pub(crate) struct TooltipRow {
     pub icon: Option<DeviceIcon>,
     pub icon_color: Option<u32>,
     pub value: String,
+    pub earbuds: Option<EarbudLevels>,
     pub has_charge: bool,
     pub tone: BatteryTone,
 }
@@ -144,6 +151,7 @@ impl TooltipContent {
                                 .and_then(|b| b.percentage())
                                 .map_or_else(|| "—".into(), |p| format!("{p}%"))
                         },
+                        earbuds: battery.filter(|b| b.percentage_known).and_then(|b| b.earbuds),
                         has_charge: battery.is_some(),
                         tone: BatteryTone::for_reading(
                             battery.is_some(),
@@ -550,15 +558,25 @@ fn status_image(presentation: &MenuBarPresentation) -> Retained<NSImage> {
     image
 }
 
-/// 计算悬停卡片在当前屏幕可用高度内最多可展示的设备行数（上限 10 行，与 Windows 端一致）。
-pub(crate) fn tooltip_visible_rows(total_rows: usize, available_height: f64) -> usize {
-    let space = (available_height - 2.0 * TOOLTIP_INSET_Y).max(TOOLTIP_ROW_HEIGHT);
-    let capacity = ((space / TOOLTIP_ROW_HEIGHT).floor() as usize).clamp(1, TOOLTIP_MAX_ROWS);
-    if total_rows <= capacity {
-        total_rows
+/// 容量、图片尺寸和逐行绘制共用设备行高。
+fn tooltip_row_height(row: &TooltipRow) -> f64 {
+    if row.earbuds.is_some() { TOOLTIP_EARBUD_ROW_HEIGHT } else { TOOLTIP_ROW_HEIGHT }
+}
+
+/// 屏幕安全边距已由调用方扣除；放不下全部设备时为汇总保留空间。
+pub(crate) fn tooltip_visible_rows(rows: &[TooltipRow], available_height: f64) -> usize {
+    let space = available_height - 2.0 * TOOLTIP_INSET_Y;
+    let fit = |limit| {
+        let mut used = 0.0;
+        rows.iter().take(TOOLTIP_MAX_ROWS).take_while(|row| {
+            used += tooltip_row_height(row);
+            used <= limit
+        }).count()
+    };
+    if fit(space) == rows.len() {
+        rows.len()
     } else {
-        let with_summary = (space - TOOLTIP_SUMMARY_HEIGHT).max(TOOLTIP_ROW_HEIGHT);
-        ((with_summary / TOOLTIP_ROW_HEIGHT).floor() as usize).clamp(1, TOOLTIP_MAX_ROWS)
+        fit(space - TOOLTIP_SUMMARY_HEIGHT)
     }
 }
 
@@ -592,6 +610,11 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
     let battery_font =
         NSFont::monospacedDigitSystemFontOfSize_weight(15.0, unsafe { NSFontWeightBold });
 
+    let detail_label =
+        NSFont::monospacedDigitSystemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
+    let detail_value =
+        NSFont::monospacedDigitSystemFontOfSize_weight(12.0, unsafe { NSFontWeightBold });
+
     let value_reserve = measure_text(label(content.locale, "tray.offline"), &status_font)
         .width
         .max(measure_text("—", &status_font).width)
@@ -599,30 +622,46 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
         .max(measure_text("88%", &battery_font).width);
 
     let count = visible_count.min(content.rows.len());
-    let has_summary = content.rows.len() > count;
+    let visible = &content.rows[..count];
+    let remaining = content.rows.len() - count;
+    let summary = (remaining > 0).then(|| {
+        label(content.locale, "tray.more").replace("{count}", &remaining.to_string())
+    });
+    // 分段测量一次，绘制时复用实际字宽，避免字体和取整造成偏差。
+    let details: Vec<_> = visible.iter().map(|row| {
+        row.earbuds.map(|buds| earbud_text(buds).map(|part| {
+            let font = if part.is_value { &detail_value } else { &detail_label };
+            let width = measure_text(&part.text, font).width.ceil();
+            (part, width)
+        }))
+    }).collect();
     let width = if content.rows.is_empty() {
         let empty_w = measure_text(label(content.locale, "tray.no_devices"), &name_font).width;
         (2.0 * TOOLTIP_INSET_X + empty_w)
             .clamp(TOOLTIP_MIN_WIDTH, TOOLTIP_MAX_WIDTH)
             .ceil()
     } else {
-        let max_name = content
-            .rows
-            .iter()
-            .take(count)
+        let max_name = visible.iter()
             .map(|row| measure_text(&row.name, &name_font).width)
             .fold(0.0_f64, f64::max);
-        (TOOLTIP_LABEL_OFFSET + max_name + TOOLTIP_VALUE_GAP + value_reserve + TOOLTIP_INSET_X)
+        let max_detail = details.iter().flatten()
+            .map(|line| line.iter().map(|(p, w)| f64::from(p.gap) + *w).sum::<f64>())
+            .fold(0.0_f64, f64::max);
+        let summary_width = summary.as_ref().map_or(0.0, |text| measure_text(text, &name_font).width);
+        let body = (max_name + TOOLTIP_VALUE_GAP + value_reserve)
+            .max(max_detail)
+            .max(summary_width);
+        (TOOLTIP_LABEL_OFFSET + body + TOOLTIP_INSET_X)
             .clamp(TOOLTIP_MIN_WIDTH, TOOLTIP_MAX_WIDTH)
             .ceil()
     };
-    let height = 2.0 * TOOLTIP_INSET_Y
-        + TOOLTIP_ROW_HEIGHT * count.max(1) as f64
-        + if has_summary {
-            TOOLTIP_SUMMARY_HEIGHT
-        } else {
-            0.0
-        };
+    let body_height = if content.rows.is_empty() {
+        TOOLTIP_ROW_HEIGHT
+    } else {
+        visible.iter().map(tooltip_row_height).sum()
+    };
+    let height = 2.0 * TOOLTIP_INSET_Y + body_height
+        + if summary.is_some() { TOOLTIP_SUMMARY_HEIGHT } else { 0.0 };
 
     let content = content.clone();
     let handler = RcBlock::new(move |rect: NSRect| {
@@ -713,8 +752,13 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
         let label_left = rect.origin.x + TOOLTIP_LABEL_OFFSET;
         let name_room = (right - label_left - TOOLTIP_VALUE_GAP - value_reserve).max(0.0);
 
+        let mut top = TOOLTIP_INSET_Y;
         for (i, row) in content.rows.iter().take(count).enumerate() {
-            let top = TOOLTIP_INSET_Y + TOOLTIP_ROW_HEIGHT * i as f64;
+            let main_height = if row.earbuds.is_some() {
+                TOOLTIP_EARBUD_MAIN_HEIGHT
+            } else {
+                TOOLTIP_ROW_HEIGHT
+            };
             if i != 0 {
                 rgb_color(divider_rgb).setStroke();
                 let div_y = rect.origin.y + rect.size.height - top - 0.5;
@@ -724,7 +768,7 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
                 );
             }
             if let Some(icon) = row.icon {
-                let icon_top = top + (TOOLTIP_ROW_HEIGHT - TOOLTIP_GLYPH_SIZE) / 2.0;
+                let icon_top = top + (main_height - TOOLTIP_GLYPH_SIZE) / 2.0;
                 draw_tooltip_symbol(
                     icon,
                     row.icon_color.unwrap_or_else(|| skin.dim_rgb()),
@@ -745,7 +789,7 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
                 label_left,
                 top,
                 measured_name.ceil(),
-                TOOLTIP_ROW_HEIGHT,
+                main_height,
             );
             let value_left = label_left + measured_name + TOOLTIP_VALUE_GAP;
             let value_font = if row.has_charge {
@@ -760,23 +804,42 @@ fn tooltip_image(content: &TooltipContent, visible_count: usize) -> Retained<NSI
                 value_left,
                 top,
                 (right - value_left).max(0.0),
-                TOOLTIP_ROW_HEIGHT,
+                main_height,
             );
+            if let Some(line) = &details[i] {
+                let mut left = label_left;
+                for (part, width) in line {
+                    left += f64::from(part.gap);
+                    if left >= right {
+                        break;
+                    }
+                    let font = if part.is_value { &detail_value } else { &detail_label };
+                    draw_clipped(
+                        &part.text,
+                        font,
+                        part.ink(skin),
+                        left,
+                        top + main_height,
+                        width.min(right - left),
+                        TOOLTIP_EARBUD_DETAIL_HEIGHT,
+                    );
+                    left += *width;
+                }
+            }
+            top += tooltip_row_height(row);
         }
 
-        if has_summary {
-            let remaining = content.rows.len() - count;
-            let text =
-                label(content.locale, "tray.more").replace("{count}", &remaining.to_string());
-            let top = TOOLTIP_INSET_Y + TOOLTIP_ROW_HEIGHT * count as f64;
-            rgb_color(divider_rgb).setStroke();
-            let div_y = rect.origin.y + rect.size.height - top - 0.5;
-            NSBezierPath::strokeLineFromPoint_toPoint(
-                NSPoint::new(label_left, div_y),
-                NSPoint::new(right, div_y),
-            );
+        if let Some(text) = summary.as_deref() {
+            if count != 0 {
+                rgb_color(divider_rgb).setStroke();
+                let div_y = rect.origin.y + rect.size.height - top - 0.5;
+                NSBezierPath::strokeLineFromPoint_toPoint(
+                    NSPoint::new(label_left, div_y),
+                    NSPoint::new(right, div_y),
+                );
+            }
             draw_clipped(
-                &text,
+                text,
                 &name_font,
                 BatteryTone::Offline.palette(dark).0,
                 label_left,
@@ -856,7 +919,7 @@ impl HoverTooltip {
             return;
         };
         let area = screen.visibleFrame();
-        let count = tooltip_visible_rows(content.rows.len(), area.size.height);
+        let count = tooltip_visible_rows(&content.rows, (area.size.height - 12.0).max(0.0));
         let image = tooltip_image(content, count);
         let size = image.size();
         let [x, y, w, h] = tooltip_frame(
@@ -1601,12 +1664,55 @@ mod tests {
         assert_ne!(en.tooltip, ru.tooltip);
     }
 
+    /// 混合行按实际高度累加；屏幕上下各留 6pt 后不足一行时只显示汇总。
+    #[test]
+    fn mixed_earbud_rows_fit_safe_height() {
+        let mut state = State::demo();
+        for (index, height) in [(0, 74.0), (1, 91.0), (2, 108.0)] {
+            let content = TooltipContent::of(&state);
+            assert_eq!(tooltip_visible_rows(&content.rows, height), 2);
+            assert_eq!(tooltip_visible_rows(&content.rows, height - 1.0), 1);
+            assert_eq!(tooltip_image(&content, 2).size().height, height);
+            if index < 2 {
+                state.rows[index].battery.as_mut().unwrap().earbuds =
+                    EarbudLevels::new(Some(81), Some(9));
+            }
+        }
+        let content = TooltipContent::of(&state);
+        assert_eq!(tooltip_visible_rows(&content.rows, 96.0 - 12.0), 1);
+        assert_eq!(tooltip_visible_rows(&content.rows, 95.0 - 12.0), 0);
+        assert_eq!(tooltip_image(&content, 0).size().height, 36.0);
+        assert_eq!(tooltip_image(&content, 1).size().height, 84.0);
+    }
+
+    /// 两侧独立着色，单耳缺失只显示占位，离线或未知百分比不保留明细。
+    #[test]
+    fn tooltip_earbuds_follow_online_percentage() {
+        let mut state = State::demo();
+        let skin = Skin { dark: false, glass: 0 };
+        state.rows[0].battery.as_mut().unwrap().earbuds = EarbudLevels::new(Some(81), Some(9));
+        state.rows[1].battery.as_mut().unwrap().earbuds = EarbudLevels::new(None, Some(79));
+        let content = TooltipContent::of(&state);
+        let both = earbud_text(content.rows[0].earbuds.unwrap());
+        assert_eq!(both[1].ink(skin), BatteryTone::Normal.palette(false).0);
+        assert_eq!(both[4].ink(skin), BatteryTone::Critical.palette(false).0);
+        let one = earbud_text(content.rows[1].earbuds.unwrap());
+        assert_eq!(one[1].text, "—");
+        assert_eq!(one[1].ink(skin), skin.sub_rgb());
+        assert_eq!(one[4].text, "79%");
+        state.rows[0].error = Some("offline".into());
+        state.rows[1].battery.as_mut().unwrap().percentage_known = false;
+        assert!(TooltipContent::of(&state).rows.iter().all(|r| r.earbuds.is_none()));
+    }
+
     #[test]
     fn hover_tooltip_layout_and_retina_rendering_match_windows_card() {
         use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
 
-        assert_eq!(tooltip_visible_rows(2, 800.0), 2);
-        assert_eq!(tooltip_visible_rows(12, 800.0), TOOLTIP_MAX_ROWS);
+        let rows = TooltipContent::of(&State::demo()).rows;
+        assert_eq!(tooltip_visible_rows(&rows, 800.0), 2);
+        let many = vec![rows[0].clone(); 12];
+        assert_eq!(tooltip_visible_rows(&many, 800.0), TOOLTIP_MAX_ROWS);
         assert_eq!(
             tooltip_frame(
                 [1340.0, 900.0, 24.0, 24.0],

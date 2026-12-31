@@ -24,7 +24,11 @@ impl Skin {
         if self.dark { 0xffffff } else { 0x0f172a }
     }
     pub fn sub(self) -> Hsla {
-        rgb(if self.dark { 0xd8e2ec } else { 0x475569 }).into()
+        rgb(self.sub_rgb()).into()
+    }
+    /// 原生悬停窗与 GPUI 共用的次要文字颜色。
+    pub fn sub_rgb(self) -> u32 {
+        if self.dark { 0xd8e2ec } else { 0x475569 }
     }
     pub fn dim(self) -> Hsla {
         rgb(self.dim_rgb()).into()
@@ -193,6 +197,44 @@ impl BatteryTone {
         }
     }
 }
+/// 两端悬停窗共用的分耳文字片段，测量与绘制使用相同间距和字体类别。
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) struct EarbudText {
+    pub text: String,
+    pub gap: i32,
+    pub is_value: bool,
+    level: Option<u8>,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl EarbudText {
+    /// 各侧按自身电量着色，不继承主读数的充电色。
+    pub fn ink(&self, skin: Skin) -> u32 {
+        self.level.map_or_else(
+            || skin.sub_rgb(),
+            |level| BatteryTone::for_reading(true, false, Some(level)).palette(skin.dark).0,
+        )
+    }
+}
+
+/// 固定左右顺序，缺失侧保留占位，间距以逻辑像素表示。
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn earbud_text(buds: battery_protocol::EarbudLevels) -> [EarbudText; 5] {
+    let label = |text: &str, gap| EarbudText {
+        text: text.into(),
+        gap,
+        is_value: false,
+        level: None,
+    };
+    let value = |level: Option<u8>| EarbudText {
+        text: level.map_or_else(|| "—".into(), |n| format!("{n}%")),
+        gap: 4,
+        is_value: true,
+        level,
+    };
+    [label("L", 0), value(buds.left), label("·", 7), label("R", 7), value(buds.right)]
+}
+
 /// Use a system font, with tabular figures only for changing numeric values.
 pub fn numeric_font() -> Font {
     static FEATURES: std::sync::OnceLock<FontFeatures> = std::sync::OnceLock::new();

@@ -432,14 +432,31 @@ const MACOS_FLYOUT_EMPTY_BODY_HEIGHT: u32 = 200;
 /// macOS 菜单栏浮窗单张设备卡片（含间距）的估算高度（逻辑像素）。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 const MACOS_FLYOUT_CARD_HEIGHT: u32 = 118;
+/// 双舱行含底部间距的额外高度（逻辑像素）。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_FLYOUT_EARBUD_EXTRA_HEIGHT: u32 = 40;
 /// macOS 菜单栏浮窗单条权限提示横幅（含间距）的估算高度（逻辑像素）。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 const MACOS_FLYOUT_BANNER_HEIGHT: u32 = 140;
+
+/// 卡片允许显示暂存电量，但未知百分比时不显示进度和分耳明细。
+fn card_shows_percent(row: &Row) -> bool {
+    (row.error.is_none() || row.held) && row.battery.is_some_and(|b| b.percentage_known)
+}
+
+/// 首次创建与后续调整浮窗时，只计算实际显示双舱的卡片。
+#[cfg(any(target_os = "macos", test))]
+fn earbud_rows(rows: &[Row]) -> usize {
+    rows.iter()
+        .filter(|r| card_shows_percent(r) && r.battery.is_some_and(|b| b.earbuds.is_some()))
+        .count()
+}
 
 /// 根据当前设备数、权限横幅与弹窗/内联设置状态计算 macOS 菜单栏浮窗的紧凑逻辑尺寸。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn macos_flyout_size(
     row_count: usize,
+    earbud_rows: usize,
     settings_open: bool,
     has_modal: bool,
     permission_banners: usize,
@@ -452,6 +469,7 @@ pub(crate) fn macos_flyout_size(
             MACOS_FLYOUT_EMPTY_BODY_HEIGHT
         } else {
             (row_count as u32).saturating_mul(MACOS_FLYOUT_CARD_HEIGHT)
+                + earbud_rows as u32 * MACOS_FLYOUT_EARBUD_EXTRA_HEIGHT
         };
         (MACOS_FLYOUT_BASE_HEIGHT + banners + body).min(MACOS_FLYOUT_MAX_HEIGHT)
     };
@@ -875,6 +893,7 @@ impl Panel {
                 + usize::from(self.bluetooth_denied && !self.bluetooth_banner_dismissed);
         macos_flyout_size(
             self.state.rows.len(),
+            earbud_rows(&self.state.rows),
             self.settings_open,
             self.modal.is_some(),
             banners,
@@ -1271,7 +1290,7 @@ impl HostedPanel {
     ) -> Option<Self> {
         let [width, height] = if initial == Mode::Flyout {
             let banners = usize::from(input_monitoring_denied()) + usize::from(bluetooth_denied());
-            macos_flyout_size(state.rows.len(), false, false, banners)
+            macos_flyout_size(state.rows.len(), earbud_rows(&state.rows), false, false, banners)
         } else {
             state.prefs.settings_window_size()
         };
@@ -1683,40 +1702,58 @@ mod audit_child_mail {
         );
     }
 
+    /// 暂存百分比仍渲染双舱，离线且未暂存或百分比未知时不增加浮窗高度。
+    #[test]
+    fn flyout_counts_only_visible_earbud_rows() {
+        let mut rows = [make_row("buds", true), make_row("mouse", true)];
+        rows[0].battery.as_mut().unwrap().earbuds =
+            battery_protocol::EarbudLevels::new(Some(0), None);
+        assert_eq!(super::earbud_rows(&rows), 1);
+        rows[0].error = Some("offline".into());
+        assert_eq!(super::earbud_rows(&rows), 0);
+        rows[0].held = true;
+        assert_eq!(super::earbud_rows(&rows), 1);
+        rows[0].battery.as_mut().unwrap().percentage_known = false;
+        assert_eq!(super::earbud_rows(&rows), 0);
+    }
+
     #[test]
     fn macos_flyout_size_fits_content_compactly() {
         use super::{MACOS_FLYOUT_EXPANDED_HEIGHT, MACOS_FLYOUT_WIDTH, macos_flyout_size};
 
         assert_eq!(
-            macos_flyout_size(0, false, false, 0),
+            macos_flyout_size(0, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 322]
         );
         assert_eq!(
-            macos_flyout_size(1, false, false, 0),
+            macos_flyout_size(1, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 240]
         );
         assert_eq!(
-            macos_flyout_size(1, false, false, 1),
+            macos_flyout_size(1, 0, false, false, 1),
             [MACOS_FLYOUT_WIDTH, 380]
         );
         assert_eq!(
-            macos_flyout_size(2, false, false, 0),
+            macos_flyout_size(2, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 358]
         );
+        assert_eq!(macos_flyout_size(2, 1, false, false, 0), [MACOS_FLYOUT_WIDTH, 398]);
+        assert_eq!(macos_flyout_size(2, 2, false, false, 0), [MACOS_FLYOUT_WIDTH, 438]);
+        assert_eq!(macos_flyout_size(3, 1, false, false, 0), [MACOS_FLYOUT_WIDTH, 480]);
         assert_eq!(
-            macos_flyout_size(3, false, false, 0),
+            macos_flyout_size(3, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, 476]
         );
         assert_eq!(
-            macos_flyout_size(5, false, false, 0),
+            macos_flyout_size(5, 0, false, false, 0),
             [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
         );
         assert_eq!(
-            macos_flyout_size(1, true, false, 0),
+            macos_flyout_size(1, 0, true, false, 0),
             [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
         );
         assert_eq!(
-            macos_flyout_size(1, false, true, 0),
+            macos_flyout_size(1, 0, false, true, 0),
             [MACOS_FLYOUT_WIDTH, MACOS_FLYOUT_EXPANDED_HEIGHT]
         );
     }

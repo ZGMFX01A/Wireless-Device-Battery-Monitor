@@ -10,11 +10,11 @@ use crate::{
     model::{State, Theme},
     view::{
         apps_use_dark_theme, locale,
-        skin::{BatteryTone, Skin},
+        skin::{BatteryTone, Skin, earbud_text},
         strings::{Locale, label},
     },
 };
-use battery_protocol::Charge;
+use battery_protocol::{Charge, EarbudLevels};
 use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 use tray_icon::TrayIconEvent;
 use windows_sys::Win32::{
@@ -30,6 +30,7 @@ struct Device {
     icon: Option<DeviceIcon>,
     icon_color: Option<u32>,
     value: String,
+    earbuds: Option<EarbudLevels>,
     charge: Option<Charge>,
     tone: BatteryTone,
 }
@@ -66,6 +67,7 @@ impl Content {
                                 .and_then(|b| b.percentage())
                                 .map_or_else(|| "—".into(), |p| format!("{p}%"))
                         },
+                        earbuds: battery.filter(|b| b.percentage_known).and_then(|b| b.earbuds),
                         charge: battery.map(|b| b.charge),
                         tone: BatteryTone::for_reading(
                             battery.is_some(),
@@ -101,11 +103,21 @@ impl Content {
                         format!(" ({name})")
                     }
                 });
-                if status.is_empty() {
-                    format!("{}{device_type}: {}", r.name, r.value)
-                } else {
-                    format!("{}{device_type}: {}, {status}", r.name, r.value)
+                let mut text = format!("{}{device_type}: {}", r.name, r.value);
+                // 读屏只播报已知侧，充电状态始终放在电量之后。
+                if let Some(buds) = r.earbuds {
+                    let sides = [("L", buds.left), ("R", buds.right)]
+                        .into_iter()
+                        .filter_map(|(side, value)| value.map(|n| format!("{side} {n}%")))
+                        .collect::<Vec<_>>();
+                    if !sides.is_empty() {
+                        text.push_str(&format!(" ({})", sides.join(", ")));
+                    }
                 }
+                if !status.is_empty() {
+                    text.push_str(&format!(", {status}"));
+                }
+                text
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -138,6 +150,7 @@ fn eightbitdo_raw_status_is_not_presented_as_percentage_or_charging() {
     state.rows.truncate(1);
     for raw in [0, 67, 255] {
         state.rows[0].battery = Some(Reading {
+            earbuds: None,
             raw,
             display: 0,
             percentage_known: false,
@@ -164,6 +177,14 @@ const HIDE: u32 = WM_APP + 2;
 const HOVER_TIMER: usize = 1;
 const CLASS: &str = "MouseBatteryTooltip";
 const ROW_HEIGHT: i32 = 31;
+/// 含分耳明细的完整设备行高度。
+const EARBUD_ROW_HEIGHT: i32 = 48;
+/// 设备名、图标和主电量的对齐区域。
+const EARBUD_MAIN_HEIGHT: i32 = 26;
+/// 分耳文字行高度。
+const EARBUD_DETAIL_HEIGHT: i32 = 18;
+/// 悬停窗最多列出的设备数量。
+const MAX_ROWS: usize = 10;
 const SUMMARY_HEIGHT: i32 = 24;
 const INSET_X: i32 = 13;
 const INSET_Y: i32 = 6;
@@ -394,12 +415,16 @@ struct TooltipFonts {
     name: Font,
     status: Font,
     battery: Font,
+    detail_label: Font,
+    detail_value: Font,
 }
 impl TooltipFonts {
     fn new(dpi: u32) -> Self {
         Self {
             name: Font::new("Segoe UI", TEXT_SIZE, FW_NORMAL, dpi),
             status: Font::new("Segoe UI", TEXT_SIZE, FW_SEMIBOLD, dpi),
+            detail_label: Font::new("Segoe UI", 11, FW_SEMIBOLD, dpi),
+            detail_value: Font::new("Consolas", 12, FW_BOLD, dpi),
             battery: Font::new("Consolas", BATTERY_TEXT_SIZE, FW_BOLD, dpi),
         }
     }
@@ -424,6 +449,45 @@ fn text_width(dc: HDC, text: &str) -> i32 {
     extent.cx
 }
 
+/// 测量与绘制共用同一组 GDI 字体和逐段取整的间距。
+fn detail_line(
+    dc: HDC,
+    (fonts, dpi): (&TooltipFonts, u32),
+    (buds, origin): (EarbudLevels, Option<(i32, i32, i32, Skin)>),
+) -> i32 {
+    let mut offset = 0;
+    for part in earbud_text(buds) {
+        let font = if part.is_value { &fonts.detail_value } else { &fonts.detail_label };
+        unsafe { SelectObject(dc, font.0) };
+        offset += px(part.gap, dpi);
+        let width = text_width(dc, &part.text);
+        if let Some((left, top, right, skin)) = origin {
+            if left + offset >= right {
+                break;
+            }
+            let mut bounds = RECT {
+                left: left + offset,
+                top,
+                right: (left + offset + width).min(right),
+                bottom: top + px(EARBUD_DETAIL_HEIGHT, dpi),
+            };
+            draw_text(dc, &part.text, &mut bounds, part.ink(skin), DT_VCENTER | DT_SINGLELINE);
+        }
+        offset += width;
+    }
+    // 后续名称和汇总文字必须使用原名称字体测量及绘制。
+    unsafe { SelectObject(dc, fonts.name.0) };
+    offset
+}
+
+/// 汇总文案同时用于实测宽度与最终绘制。
+fn summary_text(p: &Popup) -> Option<String> {
+    let remaining = p.content.rows.len() - p.count;
+    (remaining > 0).then(|| {
+        label(p.content.locale, "tray.more").replace("{count}", &remaining.to_string())
+    })
+}
+
 fn preferred_width(hwnd: HWND, p: &Popup) -> i32 {
     unsafe {
         let dc = GetDC(hwnd);
@@ -441,9 +505,16 @@ fn preferred_width(hwnd: HWND, p: &Popup) -> i32 {
             .max()
             .unwrap_or_default();
         let value = fonts.value_width(dc, p.content.locale);
+        let detail = p.content.rows.iter().take(p.count)
+            .filter_map(|row| row.earbuds)
+            .map(|buds| detail_line(dc, (&fonts, p.dpi), (buds, None)))
+            .max()
+            .unwrap_or_default();
+        let summary = summary_text(p).map_or(0, |text| text_width(dc, &text));
+        let content = (name + px(VALUE_GAP, p.dpi) + value).max(detail).max(summary);
         SelectObject(dc, old_font);
         ReleaseDC(hwnd, dc);
-        (px(LABEL_OFFSET, p.dpi) + name + px(VALUE_GAP, p.dpi) + value + px(INSET_X, p.dpi))
+        (px(LABEL_OFFSET, p.dpi) + content + px(INSET_X, p.dpi))
             .clamp(px(160, p.dpi), px(272, p.dpi))
     }
 }
@@ -468,17 +539,9 @@ fn show(hwnd: HWND) {
         }
         let work = info.rcWork;
         let available = work.bottom - work.top;
-        p.count = visible_rows(&p, available);
-        let summary = p.content.rows.len() > p.count;
+        p.count = visible_rows(&p.content.rows, available, p.dpi);
         let width = preferred_width(hwnd, &p).min(work.right - work.left);
-        let height = (2 * px(INSET_Y, p.dpi)
-            + px(ROW_HEIGHT, p.dpi) * p.count.max(1) as i32
-            + if summary {
-                px(SUMMARY_HEIGHT, p.dpi)
-            } else {
-                0
-            })
-        .min(available);
+        let height = popup_height(&p.content.rows, p.count, p.dpi).min(available);
         let (x, y) = position(p.anchor, work, width, height, px(10, p.dpi));
         let diameter = px(CORNER_DIAMETER, p.dpi);
         POPUPS.with_borrow_mut(|all| {
@@ -500,17 +563,39 @@ fn show(hwnd: HWND) {
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }
-fn visible_rows(p: &Popup, available: i32) -> usize {
-    let space = available - 2 * px(INSET_Y, p.dpi);
-    let row_height = px(ROW_HEIGHT, p.dpi);
-    let count = p.content.rows.len();
-    let capacity = (space / row_height).clamp(1, 10) as usize;
-    if count <= capacity {
-        count
+/// 先逐行转换为物理像素，保证容量、总高和绘制位置一致。
+fn row_height(row: &Device, dpi: u32) -> i32 {
+    px(if row.earbuds.is_some() { EARBUD_ROW_HEIGHT } else { ROW_HEIGHT }, dpi)
+}
+
+/// 只有真正的空列表才保留一行空态文字。
+fn popup_height(rows: &[Device], count: usize, dpi: u32) -> i32 {
+    let body = if rows.is_empty() {
+        px(ROW_HEIGHT, dpi)
     } else {
-        ((space - px(SUMMARY_HEIGHT, p.dpi)) / row_height).clamp(1, 10) as usize
+        rows[..count].iter().map(|row| row_height(row, dpi)).sum()
+    };
+    let summary = if count < rows.len() { px(SUMMARY_HEIGHT, dpi) } else { 0 };
+    2 * px(INSET_Y, dpi) + body + summary
+}
+
+/// 放不下全部设备时先给汇总留位，再按原顺序取完整行。
+fn visible_rows(rows: &[Device], available: i32, dpi: u32) -> usize {
+    let space = available - 2 * px(INSET_Y, dpi);
+    let fit = |limit| {
+        let mut used = 0;
+        rows.iter().take(MAX_ROWS).take_while(|row| {
+            used += row_height(row, dpi);
+            used <= limit
+        }).count()
+    };
+    if fit(space) == rows.len() {
+        rows.len()
+    } else {
+        fit(space - px(SUMMARY_HEIGHT, dpi))
     }
 }
+
 fn position(anchor: RECT, work: RECT, width: i32, height: i32, gap: i32) -> (i32, i32) {
     let left = i64::from(work.left);
     let top = i64::from(work.top);
@@ -643,8 +728,7 @@ fn paint(hwnd: HWND, dc: HDC) {
         let right = client.right - inset;
         let gap = px(VALUE_GAP, p.dpi);
         let name_room = (right - label_left - gap - reserve).max(0);
-        let row_height = px(ROW_HEIGHT, p.dpi);
-        let inset_y = px(INSET_Y, p.dpi);
+        let mut top = px(INSET_Y, p.dpi);
         let glyph = px(GLYPH_SIZE, p.dpi);
         if p.content.rows.is_empty() {
             draw_text(
@@ -656,7 +740,11 @@ fn paint(hwnd: HWND, dc: HDC) {
             );
         }
         for (i, row) in p.content.rows.iter().take(p.count).enumerate() {
-            let top = inset_y + row_height * i as i32;
+            let main_height = if row.earbuds.is_some() {
+                px(EARBUD_MAIN_HEIGHT, p.dpi)
+            } else {
+                px(ROW_HEIGHT, p.dpi)
+            };
             if i != 0 {
                 SetDCPenColor(dc, rgb(divider));
                 MoveToEx(dc, label_left, top, std::ptr::null_mut());
@@ -664,7 +752,7 @@ fn paint(hwnd: HWND, dc: HDC) {
             }
             SetDCPenColor(dc, rgb(row.icon_color.unwrap_or_else(|| skin.dim_rgb())));
             if let Some(icon) = row.icon {
-                draw_device_icon(dc, icon, inset, top + (row_height - glyph) / 2, glyph);
+                draw_device_icon(dc, icon, inset, top + (main_height - glyph) / 2, glyph);
             }
 
             let name_right = label_left + text_width(dc, &row.name).min(name_room);
@@ -672,7 +760,7 @@ fn paint(hwnd: HWND, dc: HDC) {
                 left: label_left,
                 top,
                 right: name_right,
-                bottom: top + row_height,
+                bottom: top + main_height,
             };
             draw_text(
                 dc,
@@ -685,7 +773,7 @@ fn paint(hwnd: HWND, dc: HDC) {
                 left: name_right + gap,
                 top,
                 right,
-                bottom: top + row_height,
+                bottom: top + main_height,
             };
             let value_font = if row.charge.is_some() {
                 &fonts.battery
@@ -700,16 +788,23 @@ fn paint(hwnd: HWND, dc: HDC) {
                 row.tone.palette(dark).0,
                 DT_VCENTER | DT_SINGLELINE,
             );
-            SelectObject(dc, fonts.name.0);
+            if let Some(buds) = row.earbuds {
+                detail_line(
+                    dc,
+                    (&fonts, p.dpi),
+                    (buds, Some((label_left, top + main_height, right, skin))),
+                );
+            } else {
+                SelectObject(dc, fonts.name.0);
+            }
+            top += row_height(row, p.dpi);
         }
-        if p.content.rows.len() > p.count {
-            let remaining = p.content.rows.len() - p.count;
-            let text =
-                label(p.content.locale, "tray.more").replace("{count}", &remaining.to_string());
-            let top = inset_y + row_height * p.count as i32;
-            SetDCPenColor(dc, rgb(divider));
-            MoveToEx(dc, label_left, top, std::ptr::null_mut());
-            LineTo(dc, right, top);
+        if let Some(text) = summary_text(&p) {
+            if p.count != 0 {
+                SetDCPenColor(dc, rgb(divider));
+                MoveToEx(dc, label_left, top, std::ptr::null_mut());
+                LineTo(dc, right, top);
+            }
             let mut rect = RECT {
                 left: label_left,
                 top,
@@ -810,6 +905,68 @@ mod tests {
     use super::*;
     use battery_protocol::Kind;
     use battery_protocol::{BatteryCapability, ConnectionKind, DeviceCategory, DeviceIdentity};
+
+    /// 混合行恰好容纳、少一像素及超出十行时均只显示完整设备。
+    #[test]
+    fn mixed_rows_reserve_summary_after_dpi_rounding() {
+        let mut rows = Content::of(&State::demo()).rows;
+        rows[0].earbuds = EarbudLevels::new(Some(81), None);
+        for dpi in [96, 120, 144] {
+            let full = 2 * px(6, dpi) + px(48, dpi) + px(31, dpi);
+            assert_eq!(popup_height(&rows, 2, dpi), full);
+            assert_eq!(visible_rows(&rows, full, dpi), 2);
+            assert_eq!(visible_rows(&rows, full - 1, dpi), 1);
+            let one = 2 * px(6, dpi) + px(48, dpi) + px(24, dpi);
+            assert_eq!(visible_rows(&rows, one, dpi), 1);
+            assert_eq!(visible_rows(&rows, one - 1, dpi), 0);
+            assert_eq!(popup_height(&rows, 0, dpi), 2 * px(6, dpi) + px(24, dpi));
+            assert_eq!(popup_height(&[], 0, dpi), 2 * px(6, dpi) + px(31, dpi));
+        }
+        let many = vec![rows[0].clone(); 11];
+        assert_eq!(visible_rows(&many, 800, 96), 10);
+        assert_eq!(popup_height(&many, 10, 96), 12 + 10 * 48 + 24);
+    }
+
+    /// 分耳文本先于充电状态，离线或未知百分比时不沿用明细。
+    #[test]
+    fn accessible_earbuds_only_include_known_online_sides() {
+        let mut state = State::demo();
+        state.rows.truncate(1);
+        let mut reading = state.rows[0].battery.unwrap();
+        reading.charge = Charge::Charging;
+        for (left, right, expected) in [
+            (Some(81), Some(79), "L 81%, R 79%"),
+            (Some(81), None, "L 81%"),
+            (None, Some(79), "R 79%"),
+        ] {
+            reading.earbuds = EarbudLevels::new(left, right);
+            state.rows[0].battery = Some(reading);
+            let content = Content::of(&state);
+            let charging = label(content.locale, "device.charging_short");
+            assert!(content.accessible_text().ends_with(&format!("72% ({expected}), {charging}")));
+        }
+        state.rows[0].error = Some("offline".into());
+        assert_eq!(Content::of(&state).rows[0].earbuds, None);
+        state.rows[0].error = None;
+        reading.percentage_known = false;
+        state.rows[0].battery = Some(reading);
+        assert_eq!(Content::of(&state).rows[0].earbuds, None);
+    }
+
+    /// 分耳数字独立跨色，缺失侧使用次要文字颜色。
+    #[test]
+    fn detail_colors_follow_each_ear() {
+        for dark in [true, false] {
+            let skin = Skin { dark, glass: 0 };
+            let both = earbud_text(EarbudLevels::new(Some(81), Some(9)).unwrap());
+            assert_eq!(both[1].ink(skin), BatteryTone::Normal.palette(dark).0);
+            assert_eq!(both[4].ink(skin), BatteryTone::Critical.palette(dark).0);
+            let one = earbud_text(EarbudLevels::new(None, Some(79)).unwrap());
+            assert_eq!(one[1].text, "—");
+            assert_eq!(one[1].ink(skin), skin.sub_rgb());
+            assert_eq!(one[4].text, "79%");
+        }
+    }
 
     fn identity(category: DeviceCategory, connection: ConnectionKind) -> DeviceIdentity {
         DeviceIdentity {

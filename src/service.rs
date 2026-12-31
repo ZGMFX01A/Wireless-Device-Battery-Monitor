@@ -549,6 +549,10 @@ impl Target {
     fn retain_identity(&mut self, prior: &Self) {
         match (self, prior) {
             (Self::H(t, _), Self::H(old, _)) => t.retain_identity(old),
+            #[cfg(any(windows, target_os = "macos"))]
+            (Self::B(t), Self::B(old)) => t.retain_identity(old),
+            // 其他平台的蓝牙占位实现只提供身份字段。
+            #[cfg(not(any(windows, target_os = "macos")))]
             (Self::B(t), Self::B(old)) if t.same_endpoint(old) => {
                 t.info.identity.clone_from(&old.info.identity);
             }
